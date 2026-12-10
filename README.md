@@ -31,7 +31,7 @@ The usual structures each fail one of these:
 |---|---|
 | Flat bitmap over the key range | Unbounded for random keys: 2.9e11 bytes per key for random 62-bit ids. |
 | Sorted array of keys (sorted64) | 8 bytes per key even for dense ids (60x a bitmap); the merge must sort all keys; 32 to 64 ns per lookup. |
-| CRoaring | One container per lone key: 81 to 93 bytes per key and 870 ms to build 2M random 62-bit ids. |
+| CRoaring | One container per lone key: 81 to 93 bytes per key and over 800 ms to build 2M random 62-bit ids. |
 | Our previous paged bitmap (2^16-bit pages that turn into a sorted key array past 8 bytes per key) | A sparse share in one pipeline converted every pipeline's set at the merge, and the final sort ran on one thread: 2.7 s for 88M random keys. |
 
 The paged bitmap picks the form per page of 8192 keys, never converts the whole set, and
@@ -202,7 +202,7 @@ makes clustered filters faster (runs of 100 at 1%: 52 to 42 ms) for more memory.
 - **Never worse than a sorted array on memory** (at most 8 bytes per key), and up to
   60x smaller on dense keys.
 - **Random keys**: 8 bytes per key where CRoaring takes 81 to 93, built in 16 ms where
-  CRoaring takes about 820 ms.
+  CRoaring takes over 800 ms.
 - **Dense and clustered keys**: the size of a flat bitmap, built faster than any
   alternative, 2 to 7 ns per lookup.
 - **Sparse and clustered keys** (uniform 1%, runs of 10 to 1000): 1.1 to 2.5 bytes per
