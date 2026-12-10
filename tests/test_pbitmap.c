@@ -287,6 +287,78 @@ void test_thresholds(void) {
     pbitmap_free(pb);
 }
 
+// Clustered sparse pages are packed at finalize (as a bitmap over the words covering their
+// keys when within the sparse ratio); adding to a finalized set, merging finalized sets
+// and tight budgets unpack them, and every step keeps the exact keys.
+static int add_budget(void *pb, const uint64_t *k, size_t n, uint64_t budget) {
+    size_t start = 0;
+    for (;;) {
+        int st = pbitmap_add_fixed_from(pb, k, n * 8, 8, n, NULL, 0, start, budget);
+        if (st != PBITMAP_BUDGET) return st;
+        start = pbitmap_next(pb);
+        budget = pbitmap_need(pb) * 2;
+    }
+}
+static int finalize_budget(void *pb, void *const *srcs, size_t ns, uint64_t budget) {
+    for (;;) {
+        int st = pbitmap_merge_all(pb, srcs, ns, budget);
+        if (st != PBITMAP_BUDGET) return st;
+        budget = pbitmap_need(pb) * 2;
+    }
+}
+void test_packed(void) {
+    printf("Testing packed pages...\n");
+    const size_t n = 60000;
+    uint64_t *k = malloc(3 * n * 8), *want = malloc(3 * n * 8);
+    for (int ratio = 16; ratio <= 64; ratio *= 4) {
+        for (int round = 0; round < 20; round++) {
+            for (size_t i = 0; i < 3 * n; i++) {
+                const uint64_t page = rnd() % 400, run = rnd() % 4;
+                switch (round % 4) {
+                case 0: k[i] = page << 13 | ((rnd() % 3) * 2000 + rnd() % (40 << run)); break;  // runs
+                case 1: k[i] = page << 13 | (rnd() % 8192); break;                               // spread
+                case 2: k[i] = (page << 13 | (rnd() % 300)) + (i % 7 == 0 ? (rnd() % 1000) << 13 : 0); break;
+                default: k[i] = rnd() % 3 ? page << 13 | (rnd() % 100) : rnd(); break;
+                }
+            }
+            const uint64_t budget = round % 3 == 0 ? 4096 : 0;
+            void *a = NULL, *b = NULL, *c = NULL;
+            CHECK(pbitmap_create(&a, (uint32_t)ratio, 0) == PBITMAP_OK, "create");
+            CHECK(pbitmap_create(&b, (uint32_t)ratio, 0) == PBITMAP_OK, "create");
+            CHECK(pbitmap_create(&c, (uint32_t)ratio, 0) == PBITMAP_OK, "create");
+            CHECK(add_budget(a, k, n, budget) == PBITMAP_OK, "add a");
+            CHECK(finalize_budget(a, NULL, 0, budget) == PBITMAP_OK, "finalize a");
+            memcpy(want, k, n * 8);
+            check(a, want, distinct(want, n), "packed a");
+            CHECK(add_budget(a, k + n, n / 2, budget) == PBITMAP_OK, "add to a finalized set");
+            CHECK(finalize_budget(a, NULL, 0, budget) == PBITMAP_OK, "finalize a again");
+            memcpy(want, k, (n + n / 2) * 8);
+            check(a, want, distinct(want, n + n / 2), "packed a again");
+            CHECK(add_budget(b, k + n + n / 2, n / 2, budget) == PBITMAP_OK, "add b");
+            CHECK(finalize_budget(b, NULL, 0, budget) == PBITMAP_OK, "finalize b");
+            CHECK(add_budget(c, k + 2 * n, n, budget) == PBITMAP_OK, "add c");
+            void *srcs[2] = {b, c};
+            CHECK(finalize_budget(a, srcs, 2, budget) == PBITMAP_OK, "merge finalized sets");
+            memcpy(want, k, 3 * n * 8);
+            check(a, want, distinct(want, 3 * n), "merged");
+            pbitmap_free(a);
+            pbitmap_free(b);
+            pbitmap_free(c);
+        }
+    }
+    // runs of 100 in a page: packed as covering words, smaller than offsets
+    uint64_t runs[2000];
+    for (int i = 0; i < 2000; i++) runs[i] = (uint64_t)(i / 100) << 13 | (uint64_t)(3000 + i % 100);
+    void *pb = NULL;
+    CHECK(pbitmap_create(&pb, 0, 0) == PBITMAP_OK, "create");
+    CHECK(pbitmap_add_fixed(pb, runs, sizeof(runs), 8, 2000, NULL, 0) == PBITMAP_OK, "add runs");
+    CHECK(pbitmap_count(pb) == 2000, "runs count");
+    CHECK(pbitmap_bytes(pb) < 64 * 32 + 20 * (8 + 3 * 8) + 1024, "runs are packed as covering words");
+    pbitmap_free(pb);
+    free(k);
+    free(want);
+}
+
 int main(void) {
     test_thresholds();
     test_shapes();
@@ -294,6 +366,7 @@ int main(void) {
     test_budget();
     test_merge();
     test_deserialize_rejects();
+    test_packed();
     printf("All pbitmap tests passed\n");
     return 0;
 }
