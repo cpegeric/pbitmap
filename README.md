@@ -6,8 +6,37 @@ random keys, and answers lookups in 2 to 33 ns. A C library (libc and pthreads o
 with Go and Python bindings.
 
 It was built for the membership filter of filtered vector search in
-[MatrixOne](https://github.com/matrixorigin/matrixone): the set of primary keys that pass
-a filter, collected by parallel pipelines, merged once, then tested by every index reader.
+[MatrixOne](https://github.com/matrixorigin/matrixone).
+
+## The problem
+
+A filtered vector search (`WHERE <filter> ORDER BY distance LIMIT k`) first builds the set
+of primary keys of the rows that pass the filter, then every index reader tests its
+candidate keys against that set. The set has to be exact (a false positive returns a
+row the filter rejects), and:
+
+- **Its size is unknown until it is built**: from a few keys to hundreds of millions.
+- **Its distribution is unknown**: every id of a range (an auto-increment key under a
+  filter on most rows), runs of ids (recent rows), a low uniform rate (1% of a table),
+  or random ids (hashed or snowflake-style keys, or a very selective filter).
+- **It is built by parallel pipelines** that each see part of the keys, in no order,
+  and merged once at the end.
+- **It is tested millions of times per query**, from several threads, so lookups must be
+  fast, and it is held under a memory limit.
+
+The usual structures each fail one of these:
+
+| Structure | Where it fails |
+|---|---|
+| Flat bitmap over the key range | Unbounded for random keys: 2.9e11 bytes per key for random 62-bit ids. |
+| Sorted array of keys (sorted64) | 8 bytes per key even for dense ids (60x a bitmap); the merge must sort all keys; 32 to 64 ns per lookup. |
+| CRoaring | One container per lone key: 81 to 93 bytes per key and 870 ms to build 2M random 62-bit ids. |
+| Our previous paged bitmap (2^16-bit pages that turn into a sorted key array past 8 bytes per key) | A sparse share in one pipeline converted every pipeline's set at the merge, and the final sort ran on one thread: 2.7 s for 88M random keys. |
+
+The paged bitmap picks the form per page of 8192 keys, never converts the whole set, and
+sorts only the keys that stay sparse, in buckets on several threads (0.4 s for the same
+88M keys). On 20M-row tables it made MatrixOne's filtered IVF-Flat queries 5% to 46%
+faster on sequential and random ids, with dense ids unchanged.
 
 ## How it works
 
@@ -17,14 +46,19 @@ the key within it). Each page takes the cheapest of three forms for the keys it 
 | keys in the page | form | memory |
 |---|---|---|
 | fewer than 16 (entry threshold) | 8-byte keys in one flat buffer shared by all such pages | 8 bytes per key + a 1-byte hashed counter |
-| 16 to 511 | 16-bit offsets in a segment of one shared segment buffer | 2 bytes per key, rounded to a size class |
-| 512 or more (bitmap threshold) | a bitmap of 8192 bits | 1 KB, at most 2 bytes per key |
+| 16 to 511: sparse | 16-bit offsets in a segment of one shared segment buffer | 2 bytes per key, rounded to a size class |
+| 512 or more (sparse threshold): dense | a bitmap of 8192 bits | 1 KB, at most 2 bytes per key |
 
-Both thresholds are set when the bitmap is created. The set never changes into another
+The **sparse threshold** (default 512, a ratio of 1/16 of the page) is where a page's
+offsets would take as much memory as its bitmap: below it the page is sparse and keeps
+offsets, at it the page becomes a bitmap. The **entry threshold** (default 16) is where
+a page's keys move from the shared flat buffer into offsets of their own. Both are set
+when the bitmap is created (`dense_keys` and `promote_keys` in C, `BitmapKeys` and
+`EntryKeys` in Go, `bitmap_keys` and `entry_keys` in Python). The set never changes into another
 structure while keys are added, so memory stays within about 8 bytes per key whatever
 the distribution.
 
-- **Adds are unsorted.** A run of keys of one page that reaches the bitmap threshold
+- **Adds are unsorted.** A run of keys of one page that reaches the sparse threshold
   goes straight into a bitmap (through a scratch bitmap, so a short run never makes a
   bitmap of a few keys); shorter runs go into a segment.
 - **Parallel collectors.** Each pipeline fills its own bitmap and calls `finish`. The
@@ -131,8 +165,8 @@ test batches of 8192 keys; CRoaring calls `contains` per key.
   CRoaring takes 870 ms.
 - **Dense and clustered keys**: the size of a flat bitmap, built faster than any
   alternative, 2 to 7 ns per lookup.
-- **Known costs**: between the two thresholds (uniform 1%, runs of 10 to 100) it holds
-  about twice its serialized size, because segments are rounded to size classes and the
+- **Known costs**: with sparse pages (uniform 1%, runs of 10 to 100) it holds about
+  twice its serialized size, because segments are rounded to size classes and the
   segment buffer to a power of two; pages of a few keys each (uniform 0.1%, 2 keys per
   page) build in 17 to 25 ms, against 2 ms for sorted64 on keys in order.
 
