@@ -26,8 +26,9 @@ but takes about 90 bytes per key for random 64-bit keys (one container per key).
     (default 1/16 of the page, 512 keys, where a bitmap is no larger than the offsets it
     replaces); a page below it is sparse.
 
-  Both thresholds are set when the bitmap is created (0 takes the default; the entry
-  threshold is 2 to 255 and at most the sparse ratio's key count, which is at most 8192).
+  Both are set when the bitmap is created, the sparse ratio as a denominator so that it
+  keeps its meaning for another page size (0 takes the default; the entry threshold is 2
+  to 255 and at most the page's keys divided by the sparse ratio).
 - **One structure.** A set never changes into another structure while keys are added;
   its memory stays within about 8 bytes per key for any distribution (8-byte flat keys
   and a 1-byte counter; offsets 2 bytes; a bitmap at most 2 bytes per key).

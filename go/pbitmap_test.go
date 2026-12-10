@@ -162,7 +162,7 @@ func TestOptionsAndSerialization(t *testing.T) {
 		t.Fatalf("entry threshold 1: %v", err)
 	}
 	keys := shapes()["clustered"]
-	b, err := NewWithOptions(Options{BitmapKeys: 64, EntryKeys: 4})
+	b, err := NewWithOptions(Options{SparseRatio: 128, EntryKeys: 4})
 	if err != nil {
 		t.Fatal(err)
 	}

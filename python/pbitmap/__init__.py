@@ -26,10 +26,10 @@ import ctypes
 import glob
 import os
 
-__all__ = ["PagedBitmap", "BudgetError", "PAGE_BITS", "DEFAULT_BITMAP_KEYS", "DEFAULT_ENTRY_KEYS"]
+__all__ = ["PagedBitmap", "BudgetError", "PAGE_BITS", "DEFAULT_SPARSE_RATIO", "DEFAULT_ENTRY_KEYS"]
 
 PAGE_BITS = 13
-DEFAULT_BITMAP_KEYS = 512
+DEFAULT_SPARSE_RATIO = 16
 DEFAULT_ENTRY_KEYS = 16
 _OK, _OOM, _INVALID, _BUDGET = 0, 2, 3, 5
 _U64 = 0xFFFFFFFFFFFFFFFF
@@ -123,19 +123,20 @@ def _keys_buffer(keys):
 class PagedBitmap:
     """An exact set of unsigned integer keys.
 
-    bitmap_keys: keys from which a page is a bitmap (entry_keys..8192, default 512).
+    sparse_ratio: a page is a bitmap once it holds 1/sparse_ratio of its 8192 keys
+    (default 16: 512 keys); below that it is sparse.
     entry_keys: keys from which a page holds 16-bit offsets instead of flat keys
-    (2..255, default 16). memory_limit: bytes the bitmap may hold, 0 for no limit.
+    (2..255, at most 8192/sparse_ratio, default 16). memory_limit: bytes the bitmap may hold, 0 for no limit.
 
     Not safe for concurrent writes. Once finalize() has returned, reads may run from
     several threads.
     """
 
-    def __init__(self, bitmap_keys=0, entry_keys=0, memory_limit=0, _ptr=None):
+    def __init__(self, sparse_ratio=0, entry_keys=0, memory_limit=0, _ptr=None):
         self._ptr = None
         if _ptr is None:
             ptr = _vp()
-            _check(_lib.mo_pbitmap_create(ctypes.byref(ptr), bitmap_keys, entry_keys))
+            _check(_lib.mo_pbitmap_create(ctypes.byref(ptr), sparse_ratio, entry_keys))
             _ptr = ptr.value
         self._ptr = _ptr
         self.memory_limit = memory_limit

@@ -38,10 +38,10 @@ import (
 // PageBits is the number of low key bits addressed within a page.
 const PageBits = C.MO_PBITMAP_PAGE_BITS
 
-// Default thresholds.
+// Default sparse ratio (a page is a bitmap from 1/16 of its keys) and entry threshold.
 const (
-	DefaultBitmapKeys = C.MO_PBITMAP_DENSE_KEYS
-	DefaultEntryKeys  = C.MO_PBITMAP_PROMOTE_KEYS
+	DefaultSparseRatio = C.MO_PBITMAP_SPARSE_RATIO
+	DefaultEntryKeys   = C.MO_PBITMAP_ENTRY_KEYS
 )
 
 var (
@@ -79,11 +79,11 @@ type Bitmap struct {
 
 // Options sets the thresholds of a new bitmap; zero values take the defaults.
 type Options struct {
-	// BitmapKeys is the number of keys from which a page is a bitmap
-	// (EntryKeys..8192, default 512).
-	BitmapKeys uint32
+	// SparseRatio makes a page a bitmap once it holds 1/SparseRatio of its 8192 keys
+	// (default 16: 512 keys); below that the page is sparse.
+	SparseRatio uint32
 	// EntryKeys is the number of keys from which a page holds 16-bit offsets instead
-	// of flat keys (2..255, default 16).
+	// of flat keys (2..255, at most 8192/SparseRatio, default 16).
 	EntryKeys uint32
 	// MemoryLimit bounds the memory the bitmap holds; 0 is no limit.
 	MemoryLimit uint64
@@ -101,7 +101,7 @@ func New() *Bitmap {
 // NewWithOptions returns an empty bitmap with the given options.
 func NewWithOptions(o Options) (*Bitmap, error) {
 	var ptr unsafe.Pointer
-	if err := status(C.mo_pbitmap_create(&ptr, C.uint32_t(o.BitmapKeys), C.uint32_t(o.EntryKeys)), nil); err != nil {
+	if err := status(C.mo_pbitmap_create(&ptr, C.uint32_t(o.SparseRatio), C.uint32_t(o.EntryKeys)), nil); err != nil {
 		return nil, err
 	}
 	b := &Bitmap{ptr: ptr, limit: o.MemoryLimit}

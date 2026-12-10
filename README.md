@@ -51,11 +51,12 @@ the key within it). Each page takes the cheapest of three forms for the keys it 
 
 The **sparse ratio** (default 1/16: 512 of a page's 8192 keys) is where a page's offsets
 would take as much memory as its bitmap: below it the page is sparse and keeps offsets, at
-it the page becomes a bitmap. The **entry threshold** (default 16) is where
+it the page becomes a bitmap. It is given as a ratio of the page, so it keeps its meaning
+if the page size (`MO_PBITMAP_PAGE_BITS`) changes. The **entry threshold** (default 16) is where
 a page's keys move from the shared flat buffer into offsets of their own. Both are set
-when the bitmap is created, the sparse ratio as a key count per page (`dense_keys` and
-`promote_keys` in C, `BitmapKeys` and `EntryKeys` in Go, `bitmap_keys` and `entry_keys`
-in Python). The set never changes into another
+when the bitmap is created: the sparse ratio as its denominator (16 for 1/16) and the
+entry threshold as a key count (`sparse_ratio` and `entry_keys` in C and Python,
+`SparseRatio` and `EntryKeys` in Go). The set never changes into another
 structure while keys are added, so memory stays within about 8 bytes per key whatever
 the distribution.
 
@@ -178,12 +179,12 @@ test batches of 8192 keys; CRoaring calls `contains` per key.
 ```c
 #include "pbitmap.h"
 
-/* sparse ratio: a page becomes a bitmap at 512 keys (1/16 of 8192);
+/* sparse ratio: a page becomes a bitmap at 1/16 of its keys (512 of 8192);
    entry threshold: a page's keys leave the flat buffer at 16 keys (0, 0 = these defaults) */
-uint32_t sparse_keys = MO_PBITMAP_DENSE_KEYS;       /* 512 */
-uint32_t entry_keys = MO_PBITMAP_PROMOTE_KEYS;      /* 16 */
+uint32_t sparse_ratio = MO_PBITMAP_SPARSE_RATIO;    /* 16 */
+uint32_t entry_keys = MO_PBITMAP_ENTRY_KEYS;        /* 16 */
 void *pb;
-mo_pbitmap_create(&pb, sparse_keys, entry_keys);
+mo_pbitmap_create(&pb, sparse_ratio, entry_keys);
 uint64_t keys[] = {1, 5, 1u << 20};
 mo_pbitmap_add_fixed_from(pb, keys, sizeof(keys), 8, 3, NULL, 0, 0, 0);
 mo_pbitmap_finalize(pb, 0);
@@ -213,9 +214,9 @@ go get github.com/cpegeric/pbitmap/go
 ```go
 import pbitmap "github.com/cpegeric/pbitmap/go"
 
-// sparse ratio: a page becomes a bitmap at 512 keys (1/16 of 8192);
+// sparse ratio: a page becomes a bitmap at 1/16 of its keys (512 of 8192);
 // entry threshold: a page's keys leave the flat buffer at 16 keys (pbitmap.New() = these defaults)
-b, err := pbitmap.NewWithOptions(pbitmap.Options{BitmapKeys: 512, EntryKeys: 16})
+b, err := pbitmap.NewWithOptions(pbitmap.Options{SparseRatio: 16, EntryKeys: 16})
 if err != nil {
 	return err
 }
@@ -245,9 +246,9 @@ pip install ./python            # compiles the C library into the package
 from pbitmap import PagedBitmap
 import numpy as np
 
-# sparse ratio: a page becomes a bitmap at 512 keys (1/16 of 8192);
+# sparse ratio: a page becomes a bitmap at 1/16 of its keys (512 of 8192);
 # entry threshold: a page's keys leave the flat buffer at 16 keys (PagedBitmap() = these defaults)
-with PagedBitmap(bitmap_keys=512, entry_keys=16) as b:
+with PagedBitmap(sparse_ratio=16, entry_keys=16) as b:
     b.add(np.arange(0, 1_000_000, 3, dtype=np.int64))  # any int buffer or iterable
     3 in b                                           # True
     b.test(np.array([3, 4], dtype=np.int64))         # array([ True, False])

@@ -102,7 +102,7 @@ class PagedBitmapTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             PagedBitmap(entry_keys=1)
         keys = shapes()["clustered"]
-        with PagedBitmap(bitmap_keys=64, entry_keys=4) as b:
+        with PagedBitmap(sparse_ratio=128, entry_keys=4) as b:
             b.add(keys)
             data = b.serialize()
         with PagedBitmap.deserialize(data) as c:
