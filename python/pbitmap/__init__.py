@@ -25,6 +25,7 @@ import array
 import ctypes
 import glob
 import os
+import sys
 
 __all__ = ["PagedBitmap", "BudgetError", "PAGE_BITS", "DEFAULT_SPARSE_RATIO", "DEFAULT_ENTRY_KEYS"]
 
@@ -96,13 +97,28 @@ def _check(status, ptr=None):
     raise ValueError("pbitmap: invalid input")
 
 
+_UNSIGNED = {1: "B", 2: "H", 4: "I" if array.array("I").itemsize == 4 else "L", 8: "Q"}
+
+
 def _keys_buffer(keys):
     """Returns (pointer, count, itemsize, owner) for keys."""
     try:
         mv = memoryview(keys)
     except TypeError:
         mv = None
-    if mv is not None and mv.ndim == 1 and mv.format.lstrip("@=<") in "bBhHiIlLqQnN" and mv.itemsize in (1, 2, 4, 8):
+    fmt = mv.format if mv is not None else ""
+    order, code = (fmt[0], fmt[1:]) if fmt[:1] in ("@", "=", "<", ">", "!") else ("@", fmt)
+    if mv is not None and mv.ndim == 1 and code and code in "bBhHiIlLqQnN" and mv.itemsize in (1, 2, 4, 8):
+        if order != "@":
+            # explicit byte order: copied into native order, keeping the width
+            native = "<" if sys.byteorder == "little" else ">"
+            data = native if order == "=" else (">" if order in (">", "!") else "<")
+            owner = array.array(_UNSIGNED[mv.itemsize], mv.tobytes())
+            if data != native:
+                owner.byteswap()
+            if len(owner) == 0:
+                return None, 0, mv.itemsize, owner
+            return owner.buffer_info()[0], len(owner), mv.itemsize, owner
         if not mv.c_contiguous:
             mv = memoryview(mv.tobytes()).cast(mv.format)
         if mv.readonly:
@@ -167,6 +183,8 @@ class PagedBitmap:
         ptr = self._live()
         data, n, size, owner = _keys_buffer(keys)
         self._finalized = False
+        if start < 0:
+            start = max(0, n + start)
         if start >= n:
             return
         status = _lib.pbitmap_add_fixed_from(ptr, data, n * size, size, n, None, 0, start, self.memory_limit)
@@ -174,17 +192,20 @@ class PagedBitmap:
         _check(status, ptr)
 
     def merge(self, *others):
-        """Adds the keys of others, which are closed after, and finalizes."""
-        try:
-            ptr = self._live()
-            for o in (self,) + others:
-                _check(_lib.pbitmap_finish(o._live(), self.memory_limit), o._ptr)
-            srcs = (_vp * max(len(others), 1))(*[o._ptr for o in others])
-            _check(_lib.pbitmap_merge_all(ptr, srcs, len(others), self.memory_limit), ptr)
-            self._finalized = True
-        finally:
-            for o in others:
-                o.close()
+        """Adds the keys of others and finalizes; others are closed once it succeeds.
+
+        When it raises, others stay open: call merge again (after BudgetError, with a
+        larger memory_limit) or close them.
+        """
+        ptr = self._live()
+        self._finalized = False
+        for o in (self,) + others:
+            _check(_lib.pbitmap_finish(o._live(), self.memory_limit), o._ptr)
+        srcs = (_vp * max(len(others), 1))(*[o._ptr for o in others])
+        _check(_lib.pbitmap_merge_all(ptr, srcs, len(others), self.memory_limit), ptr)
+        self._finalized = True
+        for o in others:
+            o.close()
 
     def finalize(self):
         """Readies the bitmap for reads; reads finalize on first use."""

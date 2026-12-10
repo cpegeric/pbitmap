@@ -111,5 +111,34 @@ class PagedBitmapTest(unittest.TestCase):
             PagedBitmap.deserialize(data[:-3])
 
 
+    def test_byte_order_keeps_width(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy not installed")
+        for dtype in ("<i2", ">i2"):
+            values = np.array([-1, 3], dtype=dtype)
+            with PagedBitmap() as b:
+                b.add(values)
+                self.assertEqual(list(b.keys()), [3, 65535])
+                self.assertEqual(b.test(values).tolist(), [True, True])
+
+    def test_negative_start(self):
+        with PagedBitmap() as b:
+            b.add([1, 2, 3], start=-1)
+            self.assertEqual(list(b.keys()), [3])
+
+    def test_merge_resumes_after_memory_limit(self):
+        with PagedBitmap() as dst, PagedBitmap() as src:
+            dst.add([1])
+            src.add([2, 3, 4])
+            dst.memory_limit = 1
+            with self.assertRaises(BudgetError):
+                dst.merge(src)
+            dst.memory_limit = 0
+            dst.merge(src)
+            self.assertEqual(list(dst.keys()), [1, 2, 3, 4])
+
+
 if __name__ == "__main__":
     unittest.main()

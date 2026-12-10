@@ -77,9 +77,7 @@ typedef struct {
 } pbitmap_t;
 
 static inline bool pb_null(const void *nulls, size_t i) {
-  uint64_t w;
-  memcpy(&w, (const unsigned char *)nulls + (i >> 6) * sizeof(uint64_t), sizeof(w));
-  return (w >> (i & 63)) & 1;
+  return (((const unsigned char *)nulls)[i >> 3] >> (i & 7)) & 1;
 }
 
 static inline uint64_t pb_decode(const unsigned char *p, size_t elemsz) {
@@ -277,9 +275,13 @@ static void pb_to_bitmap(pbitmap_t *b, pb_page_t *p) {
   p->n = 0;
 }
 
-// pb_off_room makes room for one more offset of p.
-static inline int pb_off_room(pbitmap_t *b, const pb_page_t *p) {
+static void pb_sort_seg(pbitmap_t *b, pb_page_t *p);
+
+// pb_off_room makes room for one more offset of p. An unsorted segment reaching the
+// sparse ratio is deduplicated first, so that it becomes a bitmap by its distinct keys.
+static inline int pb_off_room(pbitmap_t *b, pb_page_t *p) {
   if (p->kind == BITMAP) return PBITMAP_OK;
+  if (p->n + 1u >= b->dense && p->kind == (SEG | UNSORTED)) pb_sort_seg(b, p);
   if (p->n + 1u >= b->dense) return pb_ensure_bm(b);
   return p->n < (1u << p->cls) ? PBITMAP_OK : pb_ensure_seg(b, p->cls + 1);
 }
@@ -562,8 +564,18 @@ static int pb_bitmap_for(pbitmap_t *b, uint64_t idx, pb_page_t **p) {
           }                                                                             \
           w[word] |= acc;                                                               \
           if (!was_bitmap) {                                                            \
-            size_t keys = p ? p->n : 0;                                                 \
+            /* distinct keys: the run's bits with the page's offsets added to them */   \
+            size_t keys = 0;                                                            \
             for (size_t q = wlo; q <= whi; q++) keys += (size_t)__builtin_popcountll(w[q]);\
+            for (uint32_t q = 0; p && q < p->n; q++) {                                  \
+              const uint16_t o = b->seg[p->off + q];                                    \
+              const size_t wo = o >> 6;                                                 \
+              if ((w[wo] >> (o & 63)) & 1) continue;                                    \
+              w[wo] |= 1ULL << (o & 63);                                                \
+              keys++;                                                                   \
+              wlo = wo < wlo ? wo : wlo;                                                \
+              whi = wo > whi ? wo : whi;                                                \
+            }                                                                           \
             if (keys >= b->dense && !(status = pb_bitmap_for(b, idx, &p))) {         \
               uint64_t *d = pb_bm(b, p->off);                                        \
               for (size_t q = wlo; q <= whi; q++) d[q] |= w[q];                         \
@@ -785,10 +797,19 @@ static int pb_merge_page(pbitmap_t *d, const pbitmap_t *src, const pb_page_t *s)
       memcpy(pb_bm(d, p->off), pb_bm(src, s->off), PAGE_BYTES);
       return PBITMAP_OK;
     }
+    const uint16_t *y = src->seg + s->off;
+    if (s->n >= d->dense) {
+      // a page past dst's threshold (src was created with another one) is a bitmap
+      if ((status = pb_ensure_slots(d, 1)) || (status = pb_ensure_bm(d))) return status;
+      p = pb_new_bitmap(d, s->idx);
+      uint64_t *w = pb_bm(d, p->off);
+      for (uint32_t j = 0; j < s->n; j++) w[y[j] >> 6] |= 1ULL << (y[j] & 63);
+      return PBITMAP_OK;
+    }
     const int cls = pb_cls_for(s->n);
     if ((status = pb_ensure_slots(d, 1)) || (status = pb_ensure_seg(d, cls))) return status;
     p = pb_new_seg(d, s->idx, cls);
-    memcpy(d->seg + p->off, src->seg + s->off, s->n * sizeof(uint16_t));
+    memcpy(d->seg + p->off, y, s->n * sizeof(uint16_t));
     p->n = s->n;
     return PBITMAP_OK;
   }
@@ -1335,6 +1356,8 @@ int pbitmap_or_words(const void *pb, uint64_t base, uint64_t nbits, uint64_t *wo
   const pbitmap_t *b = pb;
   if (!b || (base & 63) || (nbits && !words)) return PBITMAP_INVALID_INPUT;
   const uint64_t nwords = (nbits + 63) / 64;
+  // the last word holds only the bits below nbits
+  const uint64_t last = nbits & 63 ? (1ULL << (nbits & 63)) - 1 : ~0ULL;
   for (size_t i = 0; i < b->cap; i++) {
     const pb_page_t *p = &b->slots[i];
     if (!p->kind) continue;
@@ -1346,7 +1369,8 @@ int pbitmap_or_words(const void *pb, uint64_t base, uint64_t nbits, uint64_t *wo
       for (uint32_t j = 0; j < nw; j++) {
         const uint64_t at = from + (uint64_t)j * 64;
         if (!w[j] || at < base) continue;
-        if ((at - base) / 64 < nwords) words[(at - base) / 64] |= w[j];
+        const uint64_t wi = (at - base) / 64;
+        if (wi < nwords) words[wi] |= wi == nwords - 1 ? w[j] & last : w[j];
       }
     } else {
       for (uint32_t j = 0; j < p->n; j++) {

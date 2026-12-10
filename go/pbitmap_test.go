@@ -221,3 +221,29 @@ func BenchmarkAddRandom(b *testing.B) {
 		p.Free()
 	}
 }
+
+// A merge stopped by the memory limit keeps its sources and completes when repeated.
+func TestMergeResumesAfterMemoryLimit(t *testing.T) {
+	dst, src := New(), New()
+	defer dst.Free()
+	defer src.Free()
+	if err := Add(dst, []uint64{1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Add(src, []uint64{2, 3, 4}); err != nil {
+		t.Fatal(err)
+	}
+	dst.SetMemoryLimit(1)
+	var be *BudgetError
+	if err := dst.Merge(src); !errors.As(err, &be) {
+		t.Fatalf("merge under a 1-byte limit: %v", err)
+	}
+	dst.SetMemoryLimit(0)
+	if err := dst.Merge(src); err != nil {
+		t.Fatal(err)
+	}
+	check(t, dst, []uint64{1, 2, 3, 4})
+	if src.ptr != nil {
+		t.Fatal("a successful merge frees its sources")
+	}
+}

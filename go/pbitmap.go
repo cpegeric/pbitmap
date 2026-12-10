@@ -157,14 +157,22 @@ func AddFrom[T Key](b *Bitmap, keys []T, start int) error {
 	return status(s, b)
 }
 
-// Merge adds the keys of others to b and frees others. Collectors filled in parallel
-// are merged once, with the leftover flat keys sorted on threads.
+// Merge adds the keys of others to b and, once it succeeds, frees others. Collectors
+// filled in parallel are merged once, with the leftover flat keys sorted on threads.
+// When it stops with an error others are kept: repeat Merge (after a *BudgetError, with
+// a larger limit) or free them.
 func (b *Bitmap) Merge(others ...*Bitmap) error {
-	defer func() {
-		for _, o := range others {
-			o.Free()
-		}
-	}()
+	if err := b.merge(others); err != nil {
+		b.finalized = false
+		return err
+	}
+	for _, o := range others {
+		o.Free()
+	}
+	return nil
+}
+
+func (b *Bitmap) merge(others []*Bitmap) error {
 	if b.ptr == nil {
 		return ErrFreed
 	}
