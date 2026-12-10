@@ -36,12 +36,12 @@ import (
 )
 
 // PageBits is the number of low key bits addressed within a page.
-const PageBits = C.MO_PBITMAP_PAGE_BITS
+const PageBits = C.PBITMAP_PAGE_BITS
 
 // Default sparse ratio (a page is a bitmap from 1/16 of its keys) and entry threshold.
 const (
-	DefaultSparseRatio = C.MO_PBITMAP_SPARSE_RATIO
-	DefaultEntryKeys   = C.MO_PBITMAP_ENTRY_KEYS
+	DefaultSparseRatio = C.PBITMAP_SPARSE_RATIO
+	DefaultEntryKeys   = C.PBITMAP_ENTRY_KEYS
 )
 
 var (
@@ -101,7 +101,7 @@ func New() *Bitmap {
 // NewWithOptions returns an empty bitmap with the given options.
 func NewWithOptions(o Options) (*Bitmap, error) {
 	var ptr unsafe.Pointer
-	if err := status(C.mo_pbitmap_create(&ptr, C.uint32_t(o.SparseRatio), C.uint32_t(o.EntryKeys)), nil); err != nil {
+	if err := status(C.pbitmap_create(&ptr, C.uint32_t(o.SparseRatio), C.uint32_t(o.EntryKeys)), nil); err != nil {
 		return nil, err
 	}
 	b := &Bitmap{ptr: ptr, limit: o.MemoryLimit}
@@ -111,12 +111,12 @@ func NewWithOptions(o Options) (*Bitmap, error) {
 
 func status(s C.int, b *Bitmap) error {
 	switch s {
-	case C.MO_PBITMAP_OK:
+	case C.PBITMAP_OK:
 		return nil
-	case C.MO_PBITMAP_OOM:
+	case C.PBITMAP_OOM:
 		return ErrOutOfMemory
-	case C.MO_PBITMAP_BUDGET:
-		return &BudgetError{Need: uint64(C.mo_pbitmap_need(b.ptr)), Next: int(C.mo_pbitmap_next(b.ptr))}
+	case C.PBITMAP_BUDGET:
+		return &BudgetError{Need: uint64(C.pbitmap_need(b.ptr)), Next: int(C.pbitmap_next(b.ptr))}
 	default:
 		return ErrInvalidInput
 	}
@@ -125,7 +125,7 @@ func status(s C.int, b *Bitmap) error {
 // Free releases the bitmap's memory. It is safe to call more than once.
 func (b *Bitmap) Free() {
 	if b.ptr != nil {
-		C.mo_pbitmap_free(b.ptr)
+		C.pbitmap_free(b.ptr)
 		b.ptr = nil
 		runtime.SetFinalizer(b, nil)
 	}
@@ -151,7 +151,7 @@ func AddFrom[T Key](b *Bitmap, keys []T, start int) error {
 	var zero T
 	size := C.size_t(unsafe.Sizeof(zero))
 	b.finalized = false
-	s := C.mo_pbitmap_add_fixed_from(b.ptr, unsafe.Pointer(&keys[0]), C.size_t(len(keys))*size, size,
+	s := C.pbitmap_add_fixed_from(b.ptr, unsafe.Pointer(&keys[0]), C.size_t(len(keys))*size, size,
 		C.size_t(len(keys)), nil, 0, C.size_t(start), C.uint64_t(b.limit))
 	runtime.KeepAlive(keys)
 	return status(s, b)
@@ -173,7 +173,7 @@ func (b *Bitmap) Merge(others ...*Bitmap) error {
 		if o.ptr == nil {
 			return ErrFreed
 		}
-		if err := status(C.mo_pbitmap_finish(o.ptr, C.uint64_t(b.limit)), o); err != nil {
+		if err := status(C.pbitmap_finish(o.ptr, C.uint64_t(b.limit)), o); err != nil {
 			return err
 		}
 		if o != b {
@@ -186,7 +186,7 @@ func (b *Bitmap) Merge(others ...*Bitmap) error {
 	arr := (*[1 << 28]unsafe.Pointer)(C.malloc(C.size_t(len(srcs)) * C.size_t(unsafe.Sizeof(unsafe.Pointer(nil)))))[:len(srcs):len(srcs)]
 	defer C.free(unsafe.Pointer(&arr[0]))
 	copy(arr, srcs)
-	if err := status(C.mo_pbitmap_merge_all(b.ptr, &arr[0], C.size_t(len(srcs)), C.uint64_t(b.limit)), b); err != nil {
+	if err := status(C.pbitmap_merge_all(b.ptr, &arr[0], C.size_t(len(srcs)), C.uint64_t(b.limit)), b); err != nil {
 		return err
 	}
 	b.finalized = true
@@ -202,7 +202,7 @@ func (b *Bitmap) Finalize() error {
 	if b.finalized {
 		return nil
 	}
-	if err := status(C.mo_pbitmap_finalize(b.ptr, C.uint64_t(b.limit)), b); err != nil {
+	if err := status(C.pbitmap_finalize(b.ptr, C.uint64_t(b.limit)), b); err != nil {
 		return err
 	}
 	b.finalized = true
@@ -218,7 +218,7 @@ func (b *Bitmap) ready() {
 // Contains reports whether key is in the bitmap.
 func (b *Bitmap) Contains(key uint64) bool {
 	b.ready()
-	return bool(C.mo_pbitmap_contains(b.ptr, C.uint64_t(key)))
+	return bool(C.pbitmap_contains(b.ptr, C.uint64_t(key)))
 }
 
 // Test sets out[i] to 1 when keys[i] is in the bitmap and 0 when not, and returns out,
@@ -234,7 +234,7 @@ func Test[T Key](b *Bitmap, keys []T, out []uint8) []uint8 {
 	}
 	var zero T
 	size := C.size_t(unsafe.Sizeof(zero))
-	C.mo_pbitmap_test_fixed(b.ptr, unsafe.Pointer(&keys[0]), C.size_t(len(keys))*size, size, C.size_t(len(keys)),
+	C.pbitmap_test_fixed(b.ptr, unsafe.Pointer(&keys[0]), C.size_t(len(keys))*size, size, C.size_t(len(keys)),
 		nil, 0, unsafe.Pointer(&out[0]))
 	runtime.KeepAlive(keys)
 	return out
@@ -243,13 +243,13 @@ func Test[T Key](b *Bitmap, keys []T, out []uint8) []uint8 {
 // Count returns the number of distinct keys.
 func (b *Bitmap) Count() uint64 {
 	b.ready()
-	return uint64(C.mo_pbitmap_count(b.ptr))
+	return uint64(C.pbitmap_count(b.ptr))
 }
 
 // Range returns the smallest and largest key; ok is false when the bitmap is empty.
 func (b *Bitmap) Range() (lo, hi uint64, ok bool) {
 	var l, h C.uint64_t
-	ok = bool(C.mo_pbitmap_range(b.ptr, &l, &h))
+	ok = bool(C.pbitmap_range(b.ptr, &l, &h))
 	return uint64(l), uint64(h), ok
 }
 
@@ -260,23 +260,23 @@ func (b *Bitmap) Keys() []uint64 {
 	if n == 0 {
 		return out
 	}
-	if got := C.mo_pbitmap_keys(b.ptr, (*C.uint64_t)(unsafe.Pointer(&out[0])), C.size_t(n)); uint64(got) != n {
+	if got := C.pbitmap_keys(b.ptr, (*C.uint64_t)(unsafe.Pointer(&out[0])), C.size_t(n)); uint64(got) != n {
 		panic(ErrOutOfMemory)
 	}
 	return out
 }
 
 // MemoryBytes returns the memory the bitmap holds.
-func (b *Bitmap) MemoryBytes() uint64 { return uint64(C.mo_pbitmap_bytes(b.ptr)) }
+func (b *Bitmap) MemoryBytes() uint64 { return uint64(C.pbitmap_bytes(b.ptr)) }
 
 // MarshalBinary returns the serialized bitmap.
 func (b *Bitmap) MarshalBinary() ([]byte, error) {
 	if err := b.Finalize(); err != nil {
 		return nil, err
 	}
-	n := C.mo_pbitmap_serialized_size(b.ptr)
+	n := C.pbitmap_serialized_size(b.ptr)
 	buf := make([]byte, int(n))
-	if !bool(C.mo_pbitmap_serialize_into(b.ptr, (*C.uint8_t)(unsafe.Pointer(&buf[0])), n)) {
+	if !bool(C.pbitmap_serialize_into(b.ptr, (*C.uint8_t)(unsafe.Pointer(&buf[0])), n)) {
 		return nil, ErrOutOfMemory
 	}
 	return buf, nil
@@ -288,7 +288,7 @@ func Unmarshal(data []byte) (*Bitmap, error) {
 		return nil, ErrInvalidInput
 	}
 	var ptr unsafe.Pointer
-	if err := status(C.mo_pbitmap_deserialize(unsafe.Pointer(&data[0]), C.size_t(len(data)), &ptr), nil); err != nil {
+	if err := status(C.pbitmap_deserialize(unsafe.Pointer(&data[0]), C.size_t(len(data)), &ptr), nil); err != nil {
 		return nil, err
 	}
 	b := &Bitmap{ptr: ptr, finalized: true}

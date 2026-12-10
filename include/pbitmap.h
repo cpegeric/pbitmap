@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef MO_PBITMAP_H
-#define MO_PBITMAP_H
+#ifndef PBITMAP_H
+#define PBITMAP_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -25,92 +25,92 @@
 extern "C" {
 #endif
 
-// A paged bitmap: a set of integer keys in pages of 2^MO_PBITMAP_PAGE_BITS keys, with two
+// A paged bitmap: a set of integer keys in pages of 2^PBITMAP_PAGE_BITS keys, with two
 // thresholds set at create:
 //   - the entry threshold: a page gets an entry once a hashed counter of its keys reaches
 //     it; before that its keys are 8-byte keys in a flat buffer;
 //   - the sparse ratio: a page with an entry holds its keys as 16-bit offsets in a
-//     segment of one shared buffer, and becomes a bitmap of 2^MO_PBITMAP_PAGE_BITS bits
+//     segment of one shared buffer, and becomes a bitmap of 2^PBITMAP_PAGE_BITS bits
 //     once it holds 1/sparse_ratio of the page's keys.
-//   - mo_pbitmap_finish moves the flat keys of pages that got an entry into them and
+//   - pbitmap_finish moves the flat keys of pages that got an entry into them and
 //     sorts the segments; it does not sort the flat buffer.
-//   - mo_pbitmap_merge_all merges finished bitmaps: pages first, then flat keys of a
+//   - pbitmap_merge_all merges finished bitmaps: pages first, then flat keys of a
 //     merged page into it; the other flat keys are counted per page and pages with enough
 //     keys get a segment or a bitmap; the keys left are sorted in buckets on threads.
-//   - mo_pbitmap_finalize is mo_pbitmap_merge_all of one bitmap. The read functions need
+//   - pbitmap_finalize is pbitmap_merge_all of one bitmap. The read functions need
 //     a finalized bitmap and are then safe from concurrent readers.
-#define MO_PBITMAP_PAGE_BITS 13
+#define PBITMAP_PAGE_BITS 13
 // Default sparse ratio (a page is a bitmap from 1/16 of its keys, where a bitmap is no
 // larger than its keys' offsets) and entry threshold.
-#define MO_PBITMAP_SPARSE_RATIO 16
-#define MO_PBITMAP_ENTRY_KEYS 16
-#define MO_PBITMAP_OK 0
-#define MO_PBITMAP_OOM 2
-#define MO_PBITMAP_INVALID_INPUT 3
+#define PBITMAP_SPARSE_RATIO 16
+#define PBITMAP_ENTRY_KEYS 16
+#define PBITMAP_OK 0
+#define PBITMAP_OOM 2
+#define PBITMAP_INVALID_INPUT 3
 // Returned when an allocation would exceed the byte budget of the call.
-#define MO_PBITMAP_BUDGET 5
+#define PBITMAP_BUDGET 5
 
 // Creates an empty bitmap in which a page is a bitmap from 1/sparse_ratio of its
-// 2^MO_PBITMAP_PAGE_BITS keys and gets an entry at entry_keys keys; 0 takes the default.
-// 2 <= entry_keys <= 255 and entry_keys <= 2^MO_PBITMAP_PAGE_BITS / sparse_ratio.
-int mo_pbitmap_create(void **out, uint32_t sparse_ratio, uint32_t entry_keys);
-void mo_pbitmap_free(void *pb);
+// 2^PBITMAP_PAGE_BITS keys and gets an entry at entry_keys keys; 0 takes the default.
+// 2 <= entry_keys <= 255 and entry_keys <= 2^PBITMAP_PAGE_BITS / sparse_ratio.
+int pbitmap_create(void **out, uint32_t sparse_ratio, uint32_t entry_keys);
+void pbitmap_free(void *pb);
 // Adds the non-NULL keys of a fixed-width little-endian unsigned column (1, 2, 4 or 8
 // bytes, zero-extended; nullmap bit i set for a NULL row) and finalizes, with no budget.
-int mo_pbitmap_add_fixed(void *pb, const void *key, size_t len, size_t elemsz,
+int pbitmap_add_fixed(void *pb, const void *key, size_t len, size_t elemsz,
                          size_t nitem, const void *nullmap, size_t nullmaplen);
 // Adds rows start..nitem-1, holding at most max_bytes in all (0: no limit). On
-// MO_PBITMAP_BUDGET the rows before mo_pbitmap_next are added and mo_pbitmap_need is
+// PBITMAP_BUDGET the rows before pbitmap_next are added and pbitmap_need is
 // the memory the refused allocation needs in all.
-int mo_pbitmap_add_fixed_from(void *pb, const void *key, size_t len, size_t elemsz,
+int pbitmap_add_fixed_from(void *pb, const void *key, size_t len, size_t elemsz,
                               size_t nitem, const void *nullmap, size_t nullmaplen,
                               size_t start, uint64_t max_bytes);
-size_t mo_pbitmap_next(const void *pb);
-uint64_t mo_pbitmap_need(const void *pb);
-// Readies a bitmap for a merge; budget as mo_pbitmap_add_fixed_from, and repeating the
-// call after MO_PBITMAP_BUDGET completes it.
-int mo_pbitmap_finish(void *pb, uint64_t max_bytes);
+size_t pbitmap_next(const void *pb);
+uint64_t pbitmap_need(const void *pb);
+// Readies a bitmap for a merge; budget as pbitmap_add_fixed_from, and repeating the
+// call after PBITMAP_BUDGET completes it.
+int pbitmap_finish(void *pb, uint64_t max_bytes);
 // Merges the n bitmaps srcs into dst and makes dst readable; srcs may be changed and are
-// to be freed after. Budget as mo_pbitmap_finish. With n == 0 it finalizes dst.
-int mo_pbitmap_merge_all(void *dst, void *const *srcs, size_t n, uint64_t max_bytes);
-int mo_pbitmap_finalize(void *pb, uint64_t max_bytes);
+// to be freed after. Budget as pbitmap_finish. With n == 0 it finalizes dst.
+int pbitmap_merge_all(void *dst, void *const *srcs, size_t n, uint64_t max_bytes);
+int pbitmap_finalize(void *pb, uint64_t max_bytes);
 // Memory held.
-uint64_t mo_pbitmap_bytes(const void *pb);
+uint64_t pbitmap_bytes(const void *pb);
 // Number of pages with an entry, and of keys in the flat buffer.
-uint64_t mo_pbitmap_pages(const void *pb);
-uint64_t mo_pbitmap_buffer_keys(const void *pb);
+uint64_t pbitmap_pages(const void *pb);
+uint64_t pbitmap_buffer_keys(const void *pb);
 // Number of non-NULL keys added, duplicates included, and the smallest and largest
 // key added (false when none).
-uint64_t mo_pbitmap_added(const void *pb);
-bool mo_pbitmap_range(const void *pb, uint64_t *min, uint64_t *max);
+uint64_t pbitmap_added(const void *pb);
+bool pbitmap_range(const void *pb, uint64_t *min, uint64_t *max);
 
 // Read functions of a finalized bitmap.
-uint64_t mo_pbitmap_count(const void *pb);
+uint64_t pbitmap_count(const void *pb);
 // ORs every key into the words of a bitset whose bit i is the key base + i, for
 // i < nbits; base is a multiple of 64.
-int mo_pbitmap_or_words(const void *pb, uint64_t base, uint64_t nbits, uint64_t *words);
+int pbitmap_or_words(const void *pb, uint64_t base, uint64_t nbits, uint64_t *words);
 // Writes the keys in ascending order into out (cap values); returns the number
 // written, or SIZE_MAX when cap is too small or allocation fails.
-size_t mo_pbitmap_keys(const void *pb, uint64_t *out, size_t cap);
-bool mo_pbitmap_contains(const void *pb, uint64_t key);
+size_t pbitmap_keys(const void *pb, uint64_t *out, size_t cap);
+bool pbitmap_contains(const void *pb, uint64_t key);
 // result[i] = 1 when row i is present, 0 when absent or NULL.
-void mo_pbitmap_test_fixed(const void *pb, const void *key, size_t len, size_t elemsz,
+void pbitmap_test_fixed(const void *pb, const void *key, size_t len, size_t elemsz,
                            size_t nitem, const void *nullmap, size_t nullmaplen,
                            void *result);
 // Calls fn on each key in ascending order until fn returns false.
-void mo_pbitmap_foreach(const void *pb, bool (*fn)(uint64_t key, void *state), void *state);
+void pbitmap_foreach(const void *pb, bool (*fn)(uint64_t key, void *state), void *state);
 // [npages u64][nflat u64], then per page in ascending order [idx u64][kind u64: 1 for
 // offsets, 2 for a bitmap; offset count << 8] and its sorted 16-bit offsets padded to 8
 // bytes or its bitmap words, then the nflat flat keys in ascending order, none in a page.
-size_t mo_pbitmap_serialized_size(const void *pb);
-bool mo_pbitmap_serialize_into(const void *pb, uint8_t *buf, size_t len);
-int mo_pbitmap_deserialize(const void *data, size_t len, void **out);
+size_t pbitmap_serialized_size(const void *pb);
+bool pbitmap_serialize_into(const void *pb, uint8_t *buf, size_t len);
+int pbitmap_deserialize(const void *data, size_t len, void **out);
 
 // Sorts a[0..n) in place (an in-place radix sort); keys already in order are left.
-void mo_pbitmap_sort_keys(uint64_t *a, size_t n);
+void pbitmap_sort_keys(uint64_t *a, size_t n);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif  // MO_PBITMAP_H
+#endif  // PBITMAP_H

@@ -46,29 +46,29 @@ static size_t distinct(uint64_t *k, size_t n) {
 
 // check compares a finalized bitmap with the distinct keys want[0..n).
 static void check(void *pb, const uint64_t *want, size_t n, const char *msg) {
-    CHECK(mo_pbitmap_count(pb) == n, msg);
+    CHECK(pbitmap_count(pb) == n, msg);
     uint64_t lo, hi;
-    CHECK(mo_pbitmap_range(pb, &lo, &hi) == (n > 0), msg);
+    CHECK(pbitmap_range(pb, &lo, &hi) == (n > 0), msg);
     if (n) CHECK(lo == want[0] && hi == want[n - 1], "range is the smallest and largest key");
     uint64_t *got = malloc((n + 1) * 8);
-    CHECK(mo_pbitmap_keys(pb, got, n) == n, msg);
+    CHECK(pbitmap_keys(pb, got, n) == n, msg);
     CHECK(n == 0 || memcmp(got, want, n * 8) == 0, msg);
-    if (n) CHECK(mo_pbitmap_keys(pb, got, n - 1) == SIZE_MAX, msg);
+    if (n) CHECK(pbitmap_keys(pb, got, n - 1) == SIZE_MAX, msg);
     for (size_t i = 0; i < n; i++) {
-        CHECK(mo_pbitmap_contains(pb, want[i]), msg);
-        if (want[i] + 1 != (i + 1 < n ? want[i + 1] : 0)) CHECK(!mo_pbitmap_contains(pb, want[i] + 1), msg);
+        CHECK(pbitmap_contains(pb, want[i]), msg);
+        if (want[i] + 1 != (i + 1 < n ? want[i + 1] : 0)) CHECK(!pbitmap_contains(pb, want[i] + 1), msg);
     }
     uint8_t *res = malloc(n + 1);
-    mo_pbitmap_test_fixed(pb, want, n * 8, 8, n, NULL, 0, res);
+    pbitmap_test_fixed(pb, want, n * 8, 8, n, NULL, 0, res);
     for (size_t i = 0; i < n; i++) CHECK(res[i] == 1, msg);
-    size_t sz = mo_pbitmap_serialized_size(pb);
+    size_t sz = pbitmap_serialized_size(pb);
     uint8_t *buf = malloc(sz);
-    CHECK(mo_pbitmap_serialize_into(pb, buf, sz), msg);
+    CHECK(pbitmap_serialize_into(pb, buf, sz), msg);
     void *back = NULL;
-    CHECK(mo_pbitmap_deserialize(buf, sz, &back) == MO_PBITMAP_OK, msg);
-    CHECK(mo_pbitmap_count(back) == n && mo_pbitmap_keys(back, got, n) == n, msg);
+    CHECK(pbitmap_deserialize(buf, sz, &back) == PBITMAP_OK, msg);
+    CHECK(pbitmap_count(back) == n && pbitmap_keys(back, got, n) == n, msg);
     CHECK(n == 0 || memcmp(got, want, n * 8) == 0, msg);
-    mo_pbitmap_free(back);
+    pbitmap_free(back);
     free(buf);
     free(res);
     free(got);
@@ -77,12 +77,12 @@ static void check(void *pb, const uint64_t *want, size_t n, const char *msg) {
 // build adds keys in batches of rows with an unlimited budget and finalizes.
 static void *build(const uint64_t *k, size_t n, size_t rows) {
     void *pb = NULL;
-    CHECK(mo_pbitmap_create(&pb, 0, 0) == MO_PBITMAP_OK, "create");
+    CHECK(pbitmap_create(&pb, 0, 0) == PBITMAP_OK, "create");
     for (size_t i = 0; i < n; i += rows) {
         size_t m = n - i < rows ? n - i : rows;
-        CHECK(mo_pbitmap_add_fixed_from(pb, k + i, m * 8, 8, m, NULL, 0, 0, 0) == MO_PBITMAP_OK, "add");
+        CHECK(pbitmap_add_fixed_from(pb, k + i, m * 8, 8, m, NULL, 0, 0, 0) == PBITMAP_OK, "add");
     }
-    CHECK(mo_pbitmap_finalize(pb, 0) == MO_PBITMAP_OK, "finalize");
+    CHECK(pbitmap_finalize(pb, 0) == PBITMAP_OK, "finalize");
     return pb;
 }
 
@@ -111,10 +111,10 @@ void test_shapes(void) {
         size_t u = distinct(want, n);
         void *pb = build(k, n, 8192);
         check(pb, want, u, "shape");
-        if (shape == 0) CHECK(mo_pbitmap_buffer_keys(pb) == 0 && mo_pbitmap_bytes(pb) < u, "dense is bitmaps");
-        if (shape == 1) CHECK(mo_pbitmap_pages(pb) == 0 && mo_pbitmap_bytes(pb) <= u * 8 + 64 * 1024, "lone keys are 8 bytes");
-        CHECK(mo_pbitmap_bytes(pb) <= u * 8 + 64 * 1024, "at most 8 bytes per key");
-        mo_pbitmap_free(pb);
+        if (shape == 0) CHECK(pbitmap_buffer_keys(pb) == 0 && pbitmap_bytes(pb) < u, "dense is bitmaps");
+        if (shape == 1) CHECK(pbitmap_pages(pb) == 0 && pbitmap_bytes(pb) <= u * 8 + 64 * 1024, "lone keys are 8 bytes");
+        CHECK(pbitmap_bytes(pb) <= u * 8 + 64 * 1024, "at most 8 bytes per key");
+        pbitmap_free(pb);
     }
     free(k);
     free(want);
@@ -129,16 +129,16 @@ void test_widths_and_nulls(void) {
     nulls[0] = 1ULL << 3;
     nulls[2] = 1ULL << 1;  // row 129
     void *pb = NULL;
-    CHECK(mo_pbitmap_create(&pb, 0, 0) == MO_PBITMAP_OK, "create");
-    CHECK(mo_pbitmap_add_fixed(pb, k, sizeof(k), 4, 200, nulls, sizeof(nulls)) == MO_PBITMAP_OK, "add");
-    CHECK(mo_pbitmap_count(pb) == 198, "two NULL rows");
-    CHECK(!mo_pbitmap_contains(pb, 21) && !mo_pbitmap_contains(pb, 129 * 7) && mo_pbitmap_contains(pb, 14), "nulls");
-    CHECK(mo_pbitmap_added(pb) == 198, "added");
+    CHECK(pbitmap_create(&pb, 0, 0) == PBITMAP_OK, "create");
+    CHECK(pbitmap_add_fixed(pb, k, sizeof(k), 4, 200, nulls, sizeof(nulls)) == PBITMAP_OK, "add");
+    CHECK(pbitmap_count(pb) == 198, "two NULL rows");
+    CHECK(!pbitmap_contains(pb, 21) && !pbitmap_contains(pb, 129 * 7) && pbitmap_contains(pb, 14), "nulls");
+    CHECK(pbitmap_added(pb) == 198, "added");
     uint8_t res[200];
-    mo_pbitmap_test_fixed(pb, k, sizeof(k), 4, 200, nulls, sizeof(nulls), res);
+    pbitmap_test_fixed(pb, k, sizeof(k), 4, 200, nulls, sizeof(nulls), res);
     for (int i = 0; i < 200; i++) CHECK(res[i] == (i != 3 && i != 129), "test_fixed");
-    CHECK(mo_pbitmap_add_fixed(pb, k, sizeof(k), 3, 1, NULL, 0) == MO_PBITMAP_INVALID_INPUT, "elemsz");
-    mo_pbitmap_free(pb);
+    CHECK(pbitmap_add_fixed(pb, k, sizeof(k), 3, 1, NULL, 0) == PBITMAP_INVALID_INPUT, "elemsz");
+    pbitmap_free(pb);
 }
 
 // A budget stop keeps the rows before it; resuming with the memory it asks for adds
@@ -151,29 +151,29 @@ static void budget_case(int dense) {
     memcpy(want, k, n * 8);
     size_t u = distinct(want, n);
     void *pb = NULL;
-    CHECK(mo_pbitmap_create(&pb, 0, 0) == MO_PBITMAP_OK, "create");
+    CHECK(pbitmap_create(&pb, 0, 0) == PBITMAP_OK, "create");
     int stops = 0;
     for (size_t i = 0; i < n; i += 8192) {
         size_t m = n - i < 8192 ? n - i : 8192, next = 0;
-        uint64_t budget = mo_pbitmap_bytes(pb) + 4096;
+        uint64_t budget = pbitmap_bytes(pb) + 4096;
         for (;;) {
-            int s = mo_pbitmap_add_fixed_from(pb, k + i, m * 8, 8, m, NULL, 0, next, budget);
-            CHECK(mo_pbitmap_bytes(pb) <= budget, "within budget");
-            if (s == MO_PBITMAP_OK) break;
-            CHECK(s == MO_PBITMAP_BUDGET, "budget status");
-            CHECK(mo_pbitmap_need(pb) > budget, "need above budget");
-            next = mo_pbitmap_next(pb);
-            budget = mo_pbitmap_need(pb);
+            int s = pbitmap_add_fixed_from(pb, k + i, m * 8, 8, m, NULL, 0, next, budget);
+            CHECK(pbitmap_bytes(pb) <= budget, "within budget");
+            if (s == PBITMAP_OK) break;
+            CHECK(s == PBITMAP_BUDGET, "budget status");
+            CHECK(pbitmap_need(pb) > budget, "need above budget");
+            next = pbitmap_next(pb);
+            budget = pbitmap_need(pb);
             stops++;
         }
     }
     CHECK(stops > 0, "stopped at least once");
-    uint64_t budget = mo_pbitmap_bytes(pb);
+    uint64_t budget = pbitmap_bytes(pb);
     int s;
-    while ((s = mo_pbitmap_finalize(pb, budget)) == MO_PBITMAP_BUDGET) budget = mo_pbitmap_need(pb);
-    CHECK(s == MO_PBITMAP_OK, "finalize");
+    while ((s = pbitmap_finalize(pb, budget)) == PBITMAP_BUDGET) budget = pbitmap_need(pb);
+    CHECK(s == PBITMAP_OK, "finalize");
     check(pb, want, u, "budget");
-    mo_pbitmap_free(pb);
+    pbitmap_free(pb);
     free(k);
     free(want);
 }
@@ -194,25 +194,25 @@ void test_merge(void) {
     size_t u = distinct(want, n);
     void *parts[4];
     for (int p = 0; p < 4; p++) {
-        CHECK(mo_pbitmap_create(&parts[p], 0, 0) == MO_PBITMAP_OK, "create");
+        CHECK(pbitmap_create(&parts[p], 0, 0) == PBITMAP_OK, "create");
         for (size_t i = (size_t)p * 8192; i < n; i += 4 * 8192) {
             size_t m = n - i < 8192 ? n - i : 8192;
-            CHECK(mo_pbitmap_add_fixed_from(parts[p], k + i, m * 8, 8, m, NULL, 0, 0, 0) == MO_PBITMAP_OK, "add");
+            CHECK(pbitmap_add_fixed_from(parts[p], k + i, m * 8, 8, m, NULL, 0, 0, 0) == PBITMAP_OK, "add");
         }
     }
-    for (int p = 0; p < 4; p++) CHECK(mo_pbitmap_finish(parts[p], 0) == MO_PBITMAP_OK, "finish part");
-    uint64_t budget = mo_pbitmap_bytes(parts[0]) + 1;
-    int s = mo_pbitmap_merge_all(parts[0], parts + 1, 3, budget);
-    CHECK(s == MO_PBITMAP_BUDGET && mo_pbitmap_need(parts[0]) > budget, "refused");
-    while (s == MO_PBITMAP_BUDGET) {
-        budget = mo_pbitmap_need(parts[0]);
-        s = mo_pbitmap_merge_all(parts[0], parts + 1, 3, budget);
-        CHECK(mo_pbitmap_bytes(parts[0]) <= budget, "within budget");
+    for (int p = 0; p < 4; p++) CHECK(pbitmap_finish(parts[p], 0) == PBITMAP_OK, "finish part");
+    uint64_t budget = pbitmap_bytes(parts[0]) + 1;
+    int s = pbitmap_merge_all(parts[0], parts + 1, 3, budget);
+    CHECK(s == PBITMAP_BUDGET && pbitmap_need(parts[0]) > budget, "refused");
+    while (s == PBITMAP_BUDGET) {
+        budget = pbitmap_need(parts[0]);
+        s = pbitmap_merge_all(parts[0], parts + 1, 3, budget);
+        CHECK(pbitmap_bytes(parts[0]) <= budget, "within budget");
     }
-    CHECK(s == MO_PBITMAP_OK, "merge all");
-    for (int p = 1; p < 4; p++) mo_pbitmap_free(parts[p]);
+    CHECK(s == PBITMAP_OK, "merge all");
+    for (int p = 1; p < 4; p++) pbitmap_free(parts[p]);
     check(parts[0], want, u, "merge");
-    mo_pbitmap_free(parts[0]);
+    pbitmap_free(parts[0]);
     free(k);
     free(want);
 }
@@ -222,21 +222,21 @@ void test_deserialize_rejects(void) {
     printf("Testing deserialize validation...\n");
     uint64_t k[] = {5, 1 << 20, 3 << 20};
     void *pb = NULL, *back = NULL;
-    CHECK(mo_pbitmap_create(&pb, 0, 0) == MO_PBITMAP_OK, "create");
-    CHECK(mo_pbitmap_add_fixed(pb, k, sizeof(k), 8, 3, NULL, 0) == MO_PBITMAP_OK, "add");
-    size_t sz = mo_pbitmap_serialized_size(pb);
+    CHECK(pbitmap_create(&pb, 0, 0) == PBITMAP_OK, "create");
+    CHECK(pbitmap_add_fixed(pb, k, sizeof(k), 8, 3, NULL, 0) == PBITMAP_OK, "add");
+    size_t sz = pbitmap_serialized_size(pb);
     uint8_t *buf = malloc(sz);
-    CHECK(mo_pbitmap_serialize_into(pb, buf, sz), "serialize");
-    CHECK(mo_pbitmap_deserialize(buf, sz - 1, &back) == MO_PBITMAP_INVALID_INPUT, "short");
+    CHECK(pbitmap_serialize_into(pb, buf, sz), "serialize");
+    CHECK(pbitmap_deserialize(buf, sz - 1, &back) == PBITMAP_INVALID_INPUT, "short");
     uint64_t swap;
     memcpy(&swap, buf + 16, 8);
     memcpy(buf + 16, buf + 24, 8);
     memcpy(buf + 24, &swap, 8);
-    CHECK(mo_pbitmap_deserialize(buf, sz, &back) == MO_PBITMAP_INVALID_INPUT, "unsorted keys");
+    CHECK(pbitmap_deserialize(buf, sz, &back) == PBITMAP_INVALID_INPUT, "unsorted keys");
     uint64_t huge[2] = {UINT64_MAX, 0};
-    CHECK(mo_pbitmap_deserialize(huge, sizeof(huge), &back) == MO_PBITMAP_INVALID_INPUT, "page count");
+    CHECK(pbitmap_deserialize(huge, sizeof(huge), &back) == PBITMAP_INVALID_INPUT, "page count");
     free(buf);
-    mo_pbitmap_free(pb);
+    pbitmap_free(pb);
 }
 
 // The thresholds set at create decide a page's form: a bitmap from 1/sparse_ratio of its
@@ -245,46 +245,46 @@ void test_deserialize_rejects(void) {
 void test_thresholds(void) {
     printf("Testing thresholds...\n");
     void *pb = NULL;
-    const uint32_t span = 1u << MO_PBITMAP_PAGE_BITS;
-    CHECK(mo_pbitmap_create(&pb, span / 8, 0) == MO_PBITMAP_INVALID_INPUT, "bitmap below the entry threshold");
-    CHECK(mo_pbitmap_create(&pb, 0, 1) == MO_PBITMAP_INVALID_INPUT, "entry 1");
-    CHECK(mo_pbitmap_create(&pb, 0, 256) == MO_PBITMAP_INVALID_INPUT, "entry 256");
-    CHECK(mo_pbitmap_create(&pb, span + 1, 2) == MO_PBITMAP_INVALID_INPUT, "ratio above a page");
-    CHECK(mo_pbitmap_create(&pb, span / 2, 2) == MO_PBITMAP_OK, "a bitmap from 2 keys");
-    mo_pbitmap_free(pb);
-    CHECK(mo_pbitmap_create(&pb, 1, 0) == MO_PBITMAP_OK, "a bitmap from a full page");
-    mo_pbitmap_free(pb);
-    CHECK(mo_pbitmap_create(NULL, 0, 0) == MO_PBITMAP_INVALID_INPUT, "no out");
-    const uint64_t page = 1ULL << MO_PBITMAP_PAGE_BITS;
+    const uint32_t span = 1u << PBITMAP_PAGE_BITS;
+    CHECK(pbitmap_create(&pb, span / 8, 0) == PBITMAP_INVALID_INPUT, "bitmap below the entry threshold");
+    CHECK(pbitmap_create(&pb, 0, 1) == PBITMAP_INVALID_INPUT, "entry 1");
+    CHECK(pbitmap_create(&pb, 0, 256) == PBITMAP_INVALID_INPUT, "entry 256");
+    CHECK(pbitmap_create(&pb, span + 1, 2) == PBITMAP_INVALID_INPUT, "ratio above a page");
+    CHECK(pbitmap_create(&pb, span / 2, 2) == PBITMAP_OK, "a bitmap from 2 keys");
+    pbitmap_free(pb);
+    CHECK(pbitmap_create(&pb, 1, 0) == PBITMAP_OK, "a bitmap from a full page");
+    pbitmap_free(pb);
+    CHECK(pbitmap_create(NULL, 0, 0) == PBITMAP_INVALID_INPUT, "no out");
+    const uint64_t page = 1ULL << PBITMAP_PAGE_BITS;
     uint64_t k[200], want[200];
     size_t n = 0;
     for (int i = 0; i < 70; i++) k[n++] = 3 * page + (uint64_t)i * 7;   // bitmap page
     for (int i = 0; i < 10; i++) k[n++] = 9 * page + (uint64_t)i * 5;   // segment page
     for (int i = 0; i < 2; i++) k[n++] = 20 * page + (uint64_t)i;       // flat keys
     for (int mode = 0; mode < 2; mode++) {  // in order, then one key per batch
-        CHECK(mo_pbitmap_create(&pb, span / 64, 4) == MO_PBITMAP_OK, "create");
+        CHECK(pbitmap_create(&pb, span / 64, 4) == PBITMAP_OK, "create");
         if (mode == 0) {
-            CHECK(mo_pbitmap_add_fixed(pb, k, n * 8, 8, n, NULL, 0) == MO_PBITMAP_OK, "add");
+            CHECK(pbitmap_add_fixed(pb, k, n * 8, 8, n, NULL, 0) == PBITMAP_OK, "add");
         } else {
             for (size_t i = 0; i < n; i++)
-                CHECK(mo_pbitmap_add_fixed_from(pb, k + i, 8, 8, 1, NULL, 0, 0, 0) == MO_PBITMAP_OK, "add one");
-            CHECK(mo_pbitmap_finalize(pb, 0) == MO_PBITMAP_OK, "finalize");
+                CHECK(pbitmap_add_fixed_from(pb, k + i, 8, 8, 1, NULL, 0, 0, 0) == PBITMAP_OK, "add one");
+            CHECK(pbitmap_finalize(pb, 0) == PBITMAP_OK, "finalize");
         }
-        CHECK(mo_pbitmap_pages(pb) == 2 && mo_pbitmap_buffer_keys(pb) == 2, "a bitmap, a segment and 2 flat keys");
+        CHECK(pbitmap_pages(pb) == 2 && pbitmap_buffer_keys(pb) == 2, "a bitmap, a segment and 2 flat keys");
         // header, a bitmap page (header and 1 KB), a 10-offset segment page (header and 24
         // bytes) and 2 flat keys
-        CHECK(mo_pbitmap_serialized_size(pb) == 16 + (16 + page / 8) + (16 + 24) + 2 * 8, "a bitmap and a segment");
+        CHECK(pbitmap_serialized_size(pb) == 16 + (16 + page / 8) + (16 + 24) + 2 * 8, "a bitmap and a segment");
         memcpy(want, k, n * 8);
         check(pb, want, distinct(want, n), "thresholds");
-        mo_pbitmap_free(pb);
+        pbitmap_free(pb);
     }
     uint64_t big[1000];
     for (int i = 0; i < 1000; i++) big[i] = 5 * page + (uint64_t)i * 3;
-    CHECK(mo_pbitmap_create(&pb, span / 2048, 0) == MO_PBITMAP_OK, "create");
-    CHECK(mo_pbitmap_add_fixed(pb, big, sizeof(big), 8, 1000, NULL, 0) == MO_PBITMAP_OK, "add");
-    CHECK(mo_pbitmap_pages(pb) == 1 && mo_pbitmap_serialized_size(pb) == 16 + 16 + 2000, "a 1000-key segment");
+    CHECK(pbitmap_create(&pb, span / 2048, 0) == PBITMAP_OK, "create");
+    CHECK(pbitmap_add_fixed(pb, big, sizeof(big), 8, 1000, NULL, 0) == PBITMAP_OK, "add");
+    CHECK(pbitmap_pages(pb) == 1 && pbitmap_serialized_size(pb) == 16 + 16 + 2000, "a 1000-key segment");
     check(pb, big, 1000, "large segment");
-    mo_pbitmap_free(pb);
+    pbitmap_free(pb);
 }
 
 int main(void) {

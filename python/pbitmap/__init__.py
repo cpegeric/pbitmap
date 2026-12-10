@@ -51,23 +51,23 @@ def _load():
 _lib = _load()
 _vp, _sz, _u64, _u32 = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_uint32
 for _name, _res, _args in [
-    ("mo_pbitmap_create", ctypes.c_int, [ctypes.POINTER(_vp), _u32, _u32]),
-    ("mo_pbitmap_free", None, [_vp]),
-    ("mo_pbitmap_add_fixed_from", ctypes.c_int, [_vp, _vp, _sz, _sz, _sz, _vp, _sz, _sz, _u64]),
-    ("mo_pbitmap_next", _sz, [_vp]),
-    ("mo_pbitmap_need", _u64, [_vp]),
-    ("mo_pbitmap_finish", ctypes.c_int, [_vp, _u64]),
-    ("mo_pbitmap_merge_all", ctypes.c_int, [_vp, ctypes.POINTER(_vp), _sz, _u64]),
-    ("mo_pbitmap_finalize", ctypes.c_int, [_vp, _u64]),
-    ("mo_pbitmap_bytes", _u64, [_vp]),
-    ("mo_pbitmap_range", ctypes.c_bool, [_vp, ctypes.POINTER(_u64), ctypes.POINTER(_u64)]),
-    ("mo_pbitmap_count", _u64, [_vp]),
-    ("mo_pbitmap_keys", _sz, [_vp, _vp, _sz]),
-    ("mo_pbitmap_contains", ctypes.c_bool, [_vp, _u64]),
-    ("mo_pbitmap_test_fixed", None, [_vp, _vp, _sz, _sz, _sz, _vp, _sz, _vp]),
-    ("mo_pbitmap_serialized_size", _sz, [_vp]),
-    ("mo_pbitmap_serialize_into", ctypes.c_bool, [_vp, _vp, _sz]),
-    ("mo_pbitmap_deserialize", ctypes.c_int, [_vp, _sz, ctypes.POINTER(_vp)]),
+    ("pbitmap_create", ctypes.c_int, [ctypes.POINTER(_vp), _u32, _u32]),
+    ("pbitmap_free", None, [_vp]),
+    ("pbitmap_add_fixed_from", ctypes.c_int, [_vp, _vp, _sz, _sz, _sz, _vp, _sz, _sz, _u64]),
+    ("pbitmap_next", _sz, [_vp]),
+    ("pbitmap_need", _u64, [_vp]),
+    ("pbitmap_finish", ctypes.c_int, [_vp, _u64]),
+    ("pbitmap_merge_all", ctypes.c_int, [_vp, ctypes.POINTER(_vp), _sz, _u64]),
+    ("pbitmap_finalize", ctypes.c_int, [_vp, _u64]),
+    ("pbitmap_bytes", _u64, [_vp]),
+    ("pbitmap_range", ctypes.c_bool, [_vp, ctypes.POINTER(_u64), ctypes.POINTER(_u64)]),
+    ("pbitmap_count", _u64, [_vp]),
+    ("pbitmap_keys", _sz, [_vp, _vp, _sz]),
+    ("pbitmap_contains", ctypes.c_bool, [_vp, _u64]),
+    ("pbitmap_test_fixed", None, [_vp, _vp, _sz, _sz, _sz, _vp, _sz, _vp]),
+    ("pbitmap_serialized_size", _sz, [_vp]),
+    ("pbitmap_serialize_into", ctypes.c_bool, [_vp, _vp, _sz]),
+    ("pbitmap_deserialize", ctypes.c_int, [_vp, _sz, ctypes.POINTER(_vp)]),
 ]:
     _fn = getattr(_lib, _name)
     _fn.restype, _fn.argtypes = _res, _args
@@ -92,7 +92,7 @@ def _check(status, ptr=None):
     if status == _OOM:
         raise MemoryError("pbitmap: out of memory")
     if status == _BUDGET:
-        raise BudgetError(_lib.mo_pbitmap_need(ptr), _lib.mo_pbitmap_next(ptr))
+        raise BudgetError(_lib.pbitmap_need(ptr), _lib.pbitmap_next(ptr))
     raise ValueError("pbitmap: invalid input")
 
 
@@ -136,7 +136,7 @@ class PagedBitmap:
         self._ptr = None
         if _ptr is None:
             ptr = _vp()
-            _check(_lib.mo_pbitmap_create(ctypes.byref(ptr), sparse_ratio, entry_keys))
+            _check(_lib.pbitmap_create(ctypes.byref(ptr), sparse_ratio, entry_keys))
             _ptr = ptr.value
         self._ptr = _ptr
         self.memory_limit = memory_limit
@@ -154,7 +154,7 @@ class PagedBitmap:
     def close(self):
         """Releases the bitmap's memory."""
         if getattr(self, "_ptr", None):
-            _lib.mo_pbitmap_free(self._ptr)
+            _lib.pbitmap_free(self._ptr)
             self._ptr = None
 
     def _live(self):
@@ -169,7 +169,7 @@ class PagedBitmap:
         self._finalized = False
         if start >= n:
             return
-        status = _lib.mo_pbitmap_add_fixed_from(ptr, data, n * size, size, n, None, 0, start, self.memory_limit)
+        status = _lib.pbitmap_add_fixed_from(ptr, data, n * size, size, n, None, 0, start, self.memory_limit)
         del owner
         _check(status, ptr)
 
@@ -178,9 +178,9 @@ class PagedBitmap:
         try:
             ptr = self._live()
             for o in (self,) + others:
-                _check(_lib.mo_pbitmap_finish(o._live(), self.memory_limit), o._ptr)
+                _check(_lib.pbitmap_finish(o._live(), self.memory_limit), o._ptr)
             srcs = (_vp * max(len(others), 1))(*[o._ptr for o in others])
-            _check(_lib.mo_pbitmap_merge_all(ptr, srcs, len(others), self.memory_limit), ptr)
+            _check(_lib.pbitmap_merge_all(ptr, srcs, len(others), self.memory_limit), ptr)
             self._finalized = True
         finally:
             for o in others:
@@ -190,12 +190,12 @@ class PagedBitmap:
         """Readies the bitmap for reads; reads finalize on first use."""
         ptr = self._live()
         if not self._finalized:
-            _check(_lib.mo_pbitmap_finalize(ptr, self.memory_limit), ptr)
+            _check(_lib.pbitmap_finalize(ptr, self.memory_limit), ptr)
             self._finalized = True
 
     def __contains__(self, key):
         self.finalize()
-        return bool(_lib.mo_pbitmap_contains(self._ptr, int(key) & _U64))
+        return bool(_lib.pbitmap_contains(self._ptr, int(key) & _U64))
 
     def test(self, keys):
         """Returns one bool per key: True when the key is in the bitmap.
@@ -207,7 +207,7 @@ class PagedBitmap:
         out = bytearray(n)
         if n:
             res = ctypes.addressof(ctypes.c_char.from_buffer(out))
-            _lib.mo_pbitmap_test_fixed(self._ptr, data, n * size, size, n, None, 0, res)
+            _lib.pbitmap_test_fixed(self._ptr, data, n * size, size, n, None, 0, res)
         del owner
         if type(keys).__module__ == "numpy":
             import numpy
@@ -216,12 +216,12 @@ class PagedBitmap:
 
     def __len__(self):
         self.finalize()
-        return _lib.mo_pbitmap_count(self._ptr)
+        return _lib.pbitmap_count(self._ptr)
 
     def range(self):
         """Returns (smallest, largest) key, or None when empty."""
         lo, hi = _u64(), _u64()
-        if not _lib.mo_pbitmap_range(self._live(), ctypes.byref(lo), ctypes.byref(hi)):
+        if not _lib.pbitmap_range(self._live(), ctypes.byref(lo), ctypes.byref(hi)):
             return None
         return lo.value, hi.value
 
@@ -229,7 +229,7 @@ class PagedBitmap:
         """Returns the keys in ascending order as an array.array('Q')."""
         n = len(self)
         out = array.array("Q", bytes(8 * n))
-        if n and _lib.mo_pbitmap_keys(self._ptr, out.buffer_info()[0], n) != n:
+        if n and _lib.pbitmap_keys(self._ptr, out.buffer_info()[0], n) != n:
             raise MemoryError("pbitmap: out of memory")
         return out
 
@@ -239,14 +239,14 @@ class PagedBitmap:
     @property
     def memory_bytes(self):
         """Memory the bitmap holds."""
-        return _lib.mo_pbitmap_bytes(self._live())
+        return _lib.pbitmap_bytes(self._live())
 
     def serialize(self):
         """Returns the serialized bitmap."""
         self.finalize()
-        n = _lib.mo_pbitmap_serialized_size(self._ptr)
+        n = _lib.pbitmap_serialized_size(self._ptr)
         buf = bytearray(n)
-        if not _lib.mo_pbitmap_serialize_into(self._ptr, ctypes.addressof(ctypes.c_char.from_buffer(buf)), n):
+        if not _lib.pbitmap_serialize_into(self._ptr, ctypes.addressof(ctypes.c_char.from_buffer(buf)), n):
             raise MemoryError("pbitmap: out of memory")
         return bytes(buf)
 
@@ -257,7 +257,7 @@ class PagedBitmap:
         if not data:
             raise ValueError("pbitmap: invalid input")
         ptr = _vp()
-        _check(_lib.mo_pbitmap_deserialize(data, len(data), ctypes.byref(ptr)))
+        _check(_lib.pbitmap_deserialize(data, len(data), ctypes.byref(ptr)))
         b = cls(_ptr=ptr.value)
         b._finalized = True
         return b

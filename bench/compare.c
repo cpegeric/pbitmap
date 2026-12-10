@@ -66,7 +66,7 @@ static volatile uint64_t sink;
 
 // sorted64: keys appended, then sorted and deduplicated once.
 static size_t s64_finalize(uint64_t *a, size_t n) {
-  mo_pbitmap_sort_keys(a, n);
+  pbitmap_sort_keys(a, n);
   size_t m = 0;
   for (size_t i = 0; i < n; i++)
     if (m == 0 || a[m - 1] != a[i]) a[m++] = a[i];
@@ -125,12 +125,12 @@ int main(void) {
     for (int r = 0; r < REPS; r++) {
       double t0 = now();
       void *pb;
-      mo_pbitmap_create(&pb, 0, 0);
+      pbitmap_create(&pb, 0, 0);
       for (size_t i = 0; i < n; i += BATCH) {
         size_t m = n - i < BATCH ? n - i : BATCH;
-        mo_pbitmap_add_fixed_from(pb, k + i, m * 8, 8, m, NULL, 0, 0, 0);
+        pbitmap_add_fixed_from(pb, k + i, m * 8, 8, m, NULL, 0, 0, 0);
       }
-      mo_pbitmap_finalize(pb, 0);
+      pbitmap_finalize(pb, 0);
       double t1 = now();
       live = 0;
       roaring64_bitmap_t *rb = roaring64_bitmap_create();
@@ -151,11 +151,11 @@ int main(void) {
       double b[4] = {t1 - t0, t2 - t1, t3 - t2, t4 - t3};
       for (int j = 0; j < 4; j++) bt[s][j] = b[j] < bt[s][j] ? b[j] : bt[s][j];
       if (r == 0) {
-        mem[s][0] = (double)mo_pbitmap_bytes(pb) / n;
+        mem[s][0] = (double)pbitmap_bytes(pb) / n;
         mem[s][1] = rlive / n;
         mem[s][2] = (double)live / n;
         mem[s][3] = (double)((hi - lo) / 8 + 8) / n;
-        mem[s][4] = (double)mo_pbitmap_serialized_size(pb) / n;
+        mem[s][4] = (double)pbitmap_serialized_size(pb) / n;
         mem[s][5] = (double)roaring64_bitmap_portable_size_in_bytes(rb) / n;
       }
 
@@ -163,7 +163,7 @@ int main(void) {
       double u0 = now();
       for (size_t i = 0; i < np; i += BATCH) {
         size_t m = np - i < BATCH ? np - i : BATCH;
-        mo_pbitmap_test_fixed(pb, probe + i, m * 8, 8, m, NULL, 0, res);
+        pbitmap_test_fixed(pb, probe + i, m * 8, 8, m, NULL, 0, res);
         for (size_t j = 0; j < m; j++) hits[0] += res[j];
       }
       double u1 = now();
@@ -189,7 +189,7 @@ int main(void) {
       sink += hits[0];
       double l[4] = {u1 - u0, u2 - u1, u3 - u2, u4 - u3};
       for (int j = 0; j < 4; j++) lt[s][j] = l[j] < lt[s][j] ? l[j] : lt[s][j];
-      mo_pbitmap_free(pb);
+      pbitmap_free(pb);
       roaring64_bitmap_free(rb);
       free(bm);
     }

@@ -103,8 +103,8 @@ reads stay within its memory.
 
 Every call that allocates (`add`, `finish`, `merge_all`, `finalize`) takes a byte budget:
 it makes room for an operation before changing anything, and when the room would exceed
-the budget it stops with `MO_PBITMAP_BUDGET`, the memory it needs (`mo_pbitmap_need`), and
-for `add` the first row not added (`mo_pbitmap_next`). Repeating the call with that
+the budget it stops with `PBITMAP_BUDGET`, the memory it needs (`pbitmap_need`), and
+for `add` the first row not added (`pbitmap_next`). Repeating the call with that
 budget completes it. A serialized set needs at most 4 times its size plus 128 bytes per
 page to load.
 
