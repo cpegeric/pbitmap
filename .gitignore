@@ -1,0 +1,7 @@
+build/
+python/build/
+python/*.egg-info/
+python/pbitmap/_libpbitmap*
+__pycache__/
+*.so
+*.dylib

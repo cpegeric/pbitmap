@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: C
+        run: |
+          make
+          make test
+          make comb
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Go
+        run: make test-go
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python
+        run: |
+          python -m pip install ./python numpy
+          cd python/tests && python -m unittest -v test_pbitmap

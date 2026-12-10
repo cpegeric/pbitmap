@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pbitmap"
+version = "0.1.0"
+description = "Paged bitmap: an exact set of integer keys in 8192-key pages of flat keys, 16-bit offsets or bitmaps"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.8"
+
+[project.optional-dependencies]
+numpy = ["numpy"]
+
+[tool.setuptools]
+packages = ["pbitmap"]
