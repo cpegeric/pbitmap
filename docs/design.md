@@ -22,12 +22,12 @@ but takes about 90 bytes per key for random 64-bit keys (one container per key).
   - no storage: its keys are **8-byte flat keys**, shared by all such pages;
   - **16-bit offsets** in a segment of one shared buffer, once a hashed count of its keys
     reaches the **entry threshold** (default 16);
-  - a **bitmap** of 8192 bits (1 KB), once its keys reach the **sparse threshold**
-    (default 512, a ratio of 1/16 of the page, where a bitmap is no larger than the
-    offsets it replaces); a page below it is sparse.
+  - a **bitmap** of 8192 bits (1 KB), once its keys reach the **sparse ratio**
+    (default 1/16 of the page, 512 keys, where a bitmap is no larger than the offsets it
+    replaces); a page below it is sparse.
 
   Both thresholds are set when the bitmap is created (0 takes the default; the entry
-  threshold is 2 to 255 and at most the sparse threshold, which is at most 8192).
+  threshold is 2 to 255 and at most the sparse ratio's key count, which is at most 8192).
 - **One structure.** A set never changes into another structure while keys are added;
   its memory stays within about 8 bytes per key for any distribution (8-byte flat keys
   and a 1-byte counter; offsets 2 bytes; a bitmap at most 2 bytes per key).
@@ -48,10 +48,10 @@ but takes about 90 bytes per key for random 64-bit keys (one container per key).
 
 A key whose page has storage goes into it. Another key is appended to the flat buffer
 and its page's counter is incremented; at the entry threshold the page gets a segment.
-A segment that reaches the sparse threshold becomes a bitmap.
+A segment that reaches the sparse ratio becomes a bitmap.
 
 Keys of one page that arrive together (a run) are added in one step: a run that brings
-its page to the sparse threshold goes into a bitmap, and a shorter one into a segment of
+its page to the sparse ratio goes into a bitmap, and a shorter one into a segment of
 the size it needs. A run is collected in a scratch bitmap first and given to the page
 only once its distinct keys reach the threshold, so pages revisited between runs or runs
 of repeated keys do not make bitmaps of a few keys. Keys of a primary-key scan arrive in
@@ -63,7 +63,7 @@ or a segment.
 `finish` moves a collector's flat keys whose page got storage later into it. `merge_all`:
 
 1. merges every page of every set (bitmap with bitmap, bitmap with segment, segment with
-   segment, a segment reaching the sparse threshold becoming a bitmap);
+   segment, a segment reaching the sparse ratio becoming a bitmap);
 2. places every flat key whose page now has storage into it;
 3. counts the remaining flat keys per page over all sets, and gives each page that
    reaches a threshold its storage, without sorting;
@@ -116,7 +116,7 @@ page to load.
 | A shared buffer compacted (sorted, dense pages extracted) whenever it fills | Repeated sorts of sparse keys; slower than sorting once. |
 | An 8 KB segment preallocated per page | Same memory as a bitmap per page; no saving for sparse keys. |
 | Each collector sorts its flat keys, the merge interleaves them | Interleaving runs through a heap is serial; slower than splitting into buckets and sorting them on threads, and wasted when a page later gets storage. |
-| 2^16-key pages with a 1/16 sparse threshold | Clustered keys (runs of a few thousand) stay offsets; 8192-key pages turn them into bitmaps at the same memory. |
+| 2^16-key pages with a 1/16 sparse ratio | Clustered keys (runs of a few thousand) stay offsets; 8192-key pages turn them into bitmaps at the same memory. |
 
 ## Validation
 

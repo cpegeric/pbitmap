@@ -46,20 +46,21 @@ the key within it). Each page takes the cheapest of three forms for the keys it 
 | keys in the page | form | memory |
 |---|---|---|
 | fewer than 16 (entry threshold) | 8-byte keys in one flat buffer shared by all such pages | 8 bytes per key + a 1-byte hashed counter |
-| 16 to 511: sparse | 16-bit offsets in a segment of one shared segment buffer | 2 bytes per key, rounded to a size class |
-| 512 or more (sparse threshold): dense | a bitmap of 8192 bits | 1 KB, at most 2 bytes per key |
+| 16 to 511 (below the sparse ratio): sparse | 16-bit offsets in a segment of one shared segment buffer | 2 bytes per key, rounded to a size class |
+| 512 or more (1/16 of the page): dense | a bitmap of 8192 bits | 1 KB, at most 2 bytes per key |
 
-The **sparse threshold** (default 512, a ratio of 1/16 of the page) is where a page's
-offsets would take as much memory as its bitmap: below it the page is sparse and keeps
-offsets, at it the page becomes a bitmap. The **entry threshold** (default 16) is where
+The **sparse ratio** (default 1/16: 512 of a page's 8192 keys) is where a page's offsets
+would take as much memory as its bitmap: below it the page is sparse and keeps offsets, at
+it the page becomes a bitmap. The **entry threshold** (default 16) is where
 a page's keys move from the shared flat buffer into offsets of their own. Both are set
-when the bitmap is created (`dense_keys` and `promote_keys` in C, `BitmapKeys` and
-`EntryKeys` in Go, `bitmap_keys` and `entry_keys` in Python). The set never changes into another
+when the bitmap is created, the sparse ratio as a key count per page (`dense_keys` and
+`promote_keys` in C, `BitmapKeys` and `EntryKeys` in Go, `bitmap_keys` and `entry_keys`
+in Python). The set never changes into another
 structure while keys are added, so memory stays within about 8 bytes per key whatever
 the distribution.
 
-- **Adds are unsorted.** A run of keys of one page that reaches the sparse threshold
-  goes straight into a bitmap (through a scratch bitmap, so a short run never makes a
+- **Adds are unsorted.** A run of keys of one page that reaches the sparse ratio goes
+  straight into a bitmap (through a scratch bitmap, so a short run never makes a
   bitmap of a few keys); shorter runs go into a segment.
 - **Parallel collectors.** Each pipeline fills its own bitmap and calls `finish`. The
   merge combines pages first, places flat keys into pages that have storage, counts the
