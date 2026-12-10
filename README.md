@@ -178,8 +178,12 @@ test batches of 8192 keys; CRoaring calls `contains` per key.
 ```c
 #include "pbitmap.h"
 
+/* sparse ratio: a page becomes a bitmap at 512 keys (1/16 of 8192);
+   entry threshold: a page's keys leave the flat buffer at 16 keys (0, 0 = these defaults) */
+uint32_t sparse_keys = MO_PBITMAP_DENSE_KEYS;       /* 512 */
+uint32_t entry_keys = MO_PBITMAP_PROMOTE_KEYS;      /* 16 */
 void *pb;
-mo_pbitmap_create(&pb, 0, 0);                       /* default thresholds */
+mo_pbitmap_create(&pb, sparse_keys, entry_keys);
 uint64_t keys[] = {1, 5, 1u << 20};
 mo_pbitmap_add_fixed_from(pb, keys, sizeof(keys), 8, 3, NULL, 0, 0, 0);
 mo_pbitmap_finalize(pb, 0);
@@ -209,7 +213,12 @@ go get github.com/cpegeric/pbitmap/go
 ```go
 import pbitmap "github.com/cpegeric/pbitmap/go"
 
-b := pbitmap.New()
+// sparse ratio: a page becomes a bitmap at 512 keys (1/16 of 8192);
+// entry threshold: a page's keys leave the flat buffer at 16 keys (pbitmap.New() = these defaults)
+b, err := pbitmap.NewWithOptions(pbitmap.Options{BitmapKeys: 512, EntryKeys: 16})
+if err != nil {
+	return err
+}
 defer b.Free()
 _ = pbitmap.Add(b, []int64{1, 5, 1 << 20})
 b.Contains(5)                          // true
@@ -222,8 +231,8 @@ _ = parts[0].Merge(parts[1:]...)       // frees parts[1:]
 ```
 
 The package compiles the C library itself (cgo); no separate build step. Call
-`Finalize` before reading from several goroutines. `NewWithOptions` sets thresholds and
-a memory limit; a refused add returns a `*BudgetError` with the bytes needed and the
+`Finalize` before reading from several goroutines. `Options.MemoryLimit` bounds the
+memory held; a refused add returns a `*BudgetError` with the bytes needed and the
 row to resume from (`AddFrom`).
 
 ### Python
@@ -236,7 +245,9 @@ pip install ./python            # compiles the C library into the package
 from pbitmap import PagedBitmap
 import numpy as np
 
-with PagedBitmap() as b:
+# sparse ratio: a page becomes a bitmap at 512 keys (1/16 of 8192);
+# entry threshold: a page's keys leave the flat buffer at 16 keys (PagedBitmap() = these defaults)
+with PagedBitmap(bitmap_keys=512, entry_keys=16) as b:
     b.add(np.arange(0, 1_000_000, 3, dtype=np.int64))  # any int buffer or iterable
     3 in b                                           # True
     b.test(np.array([3, 4], dtype=np.int64))         # array([ True, False])
