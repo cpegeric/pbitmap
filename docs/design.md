@@ -75,6 +75,18 @@ or a segment.
 `finalize` is a merge of one set. A single set skips step 3: its counters already gave
 storage to every page that reached the entry threshold.
 
+### Packing
+
+After the merge, `finalize` packs the sparse pages: their sorted offsets are copied into a
+segment buffer of exactly their size, without size classes or free blocks. A sparse page
+whose keys sit in part of the page becomes a range bitmap instead: the words covering
+its first to last key, kept when they take at most the sparse ratio's bits per key
+(16 bits at 1/16, the same rule that makes a whole page a bitmap). The packed form is
+only read: adding to, finishing or merging a packed set first unpacks it into segments
+of size classes, within the budget of that call. When the packed form does not fit the
+budget of `finalize`, the set stays unpacked and is still readable. A range bitmap is
+serialized as its offsets, so the serialized form does not change.
+
 ### Reads
 
 A finalized set is immutable; any number of readers may test it at once. A test finds
@@ -121,7 +133,8 @@ page to load.
 
 ## Validation
 
-- `tests/test_pbitmap.c`: thresholds and their validation; dense, sparse, mixed,
+- `tests/test_pbitmap.c`: thresholds and their validation; packed pages (clustered and
+  spread keys, adding to and merging finalized sets, tight budgets) at ratios 16 and 64; dense, sparse, mixed,
   duplicated, clustered and interleaved keys; NULL rows and narrow types; budget stops
   and resumes; merges; serialization and its validation. Each case checks count, range,
   keys, lookups and a serialization round trip. Run optimized and under

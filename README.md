@@ -47,7 +47,7 @@ the key within it). Each page takes the cheapest of three forms for the keys it 
 | keys in the page | form | memory |
 |---|---|---|
 | fewer than 16 (entry threshold) | 8-byte keys in one flat buffer shared by all such pages | 8 bytes per key + a 1-byte hashed counter |
-| 16 to 511 (below the sparse ratio): sparse | 16-bit offsets in a segment of one shared segment buffer | 2 bytes per key, rounded to a size class |
+| 16 to 511 (below the sparse ratio): sparse | 16-bit offsets in a segment of one shared segment buffer; after `finalize`, a bitmap over just the words covering its keys when that is within the sparse ratio | 2 bytes per key, or less as a range bitmap |
 | 512 or more (1/16 of the page): dense | a bitmap of 8192 bits | 1 KB, at most 2 bytes per key |
 
 The **sparse ratio** (default 1/16: 512 of a page's 8192 keys) is where a page's offsets
@@ -68,6 +68,11 @@ the distribution.
   merge combines pages first, places flat keys into pages that have storage, counts the
   remaining flat keys over all collectors and promotes pages that reach a threshold,
   then sorts only the keys left, split into buckets on up to 8 threads.
+- **Packing.** `finalize` packs the sparse pages exactly (no size-class rounding). A
+  sparse page whose keys sit in part of the page becomes a bitmap over the words
+  covering them when that takes at most the sparse ratio's bits per key (16 bits at
+  1/16); the others keep their offsets. Adding to or merging a finalized set unpacks it
+  first.
 - **Reads.** After `finalize` the set is immutable and safe for any number of
   concurrent readers. A lookup tests a bit, binary-searches a page's offsets, or finds a
   flat key through a bucket index.
@@ -97,15 +102,18 @@ The paged bitmap counts its own allocations; CRoaring counts its live `malloc` b
 | dense 100% | 2M | 0.13 | 0.13 | 0.00 | 8 | 0.125 |
 | dense 50% | 4M | 0.26 | 0.26 | 0.25 | 8 | 0.25 |
 | dense 10% | 20M | 1.32 | 1.26 | 1.26 | 8 | 1.25 |
-| uniform 1% | 200M | 4.72 | 2.44 | 2.43 | 8 | 12.5 |
-| uniform 0.1% | 2B | 8.02 | 3.34 | 3.26 | 8 | 125 |
-| runs of 1000 | 100M | 1.20 | 2.57 | 0.05 | 8 | 6.4 |
-| runs of 100 | 100M | 4.47 | 2.55 | 0.09 | 8 | 6.4 |
-| runs of 10 | 100M | 4.46 | 2.48 | 0.49 | 8 | 6.4 |
-| 2 keys per page | 8.2B | 8.02 | 5.20 | 5.13 | 8 | 512 |
+| uniform 1% | 200M | 2.52 | 2.44 | 2.43 | 8 | 12.5 |
+| uniform 0.1% | 2B | 8.01 | 3.34 | 3.26 | 8 | 125 |
+| runs of 1000 | 100M | 1.08 | 2.57 | 0.05 | 8 | 6.4 |
+| runs of 100 | 100M | 1.51 | 2.55 | 0.09 | 8 | 6.4 |
+| runs of 10 | 100M | 2.26 | 2.48 | 0.49 | 8 | 6.4 |
+| 2 keys per page | 8.2B | 8.02 | 6.10 | 5.02 | 8 | 512 |
 | random 62-bit | 4.6e18 | 8.02 | 93.24 | 81.38 | 8 | 2.9e11 |
 
 ### Disk (bytes per key, serialized)
+
+A range bitmap is written as its offsets, so a packed set can be smaller in memory than
+serialized (runs of 100).
 
 | keys | paged bitmap | CRoaring (portable, after `run_optimize`) | sorted64 |
 |---|---|---|---|
@@ -128,19 +136,19 @@ range.
 
 | keys | paged bitmap | CRoaring | sorted64 | flat bitmap |
 |---|---|---|---|---|
-| dense 100% | 1.35 | 7.70 | 1.97 | 3.81 |
-| dense 50% | 1.53 | 7.86 | 1.98 | 3.84 |
-| dense 10% | 1.85 | 10.03 | 1.99 | 3.09 |
-| uniform 1% | 4.10 | 10.72 | 2.00 | 1.51 |
-| uniform 0.1% | 24.54 | 20.66 | 2.01 | 6.57 |
-| runs of 1000 | 1.68 | 10.12 | 2.00 | 3.97 |
-| runs of 100 | 3.47 | 10.37 | 2.00 | 3.91 |
-| runs of 10 | 3.51 | 10.20 | 2.00 | 3.88 |
-| 2 keys per page | 17.27 | 36.17 | 1.98 | 16.95 |
-| random 62-bit | 15.94 | 869.78 | 42.78 | — |
+| dense 100% | 1.39 | 7.58 | 1.96 | 3.90 |
+| dense 50% | 1.55 | 7.90 | 2.00 | 3.93 |
+| dense 10% | 1.89 | 10.05 | 1.97 | 3.17 |
+| uniform 1% | 4.52 | 10.65 | 2.03 | 1.44 |
+| uniform 0.1% | 24.63 | 20.29 | 1.97 | 6.52 |
+| runs of 1000 | 1.70 | 9.88 | 1.95 | 3.86 |
+| runs of 100 | 4.63 | 10.22 | 1.96 | 3.89 |
+| runs of 10 | 3.87 | 10.17 | 1.97 | 3.80 |
+| 2 keys per page | 17.23 | 34.70 | 1.97 | 16.66 |
+| random 62-bit | 15.58 | 823.05 | 43.80 | — |
 
 sorted64's sort is nearly free on keys that arrive in order; on random keys it takes
-42.8 ms.
+43.8 ms.
 
 ### Lookup time (ns per key)
 
@@ -149,29 +157,60 @@ test batches of 8192 keys; CRoaring calls `contains` per key.
 
 | keys | paged bitmap | CRoaring | sorted64 | flat bitmap |
 |---|---|---|---|---|
-| dense 100% | 2.2 | 7.6 | 32.1 | 0.7 |
-| dense 50% | 2.3 | 5.9 | 32.3 | 0.7 |
-| dense 10% | 2.7 | 10.3 | 32.9 | 1.0 |
-| uniform 1% | 22.6 | 43.9 | 35.9 | 3.3 |
-| uniform 0.1% | 30.8 | 29.8 | 36.3 | 4.6 |
-| runs of 1000 | 7.4 | 30.2 | 34.6 | 2.2 |
-| runs of 100 | 26.7 | 47.4 | 34.8 | 2.3 |
-| runs of 10 | 23.3 | 73.0 | 35.0 | 2.1 |
-| 2 keys per page | 32.7 | 28.4 | 37.1 | 4.8 |
-| random 62-bit | 31.2 | 145.5 | 36.4 | — |
+| dense 100% | 2.5 | 7.3 | 33.6 | 0.7 |
+| dense 50% | 2.5 | 5.9 | 33.9 | 0.7 |
+| dense 10% | 3.4 | 10.6 | 33.7 | 0.9 |
+| uniform 1% | 22.3 | 44.1 | 36.2 | 3.3 |
+| uniform 0.1% | 31.0 | 29.6 | 35.7 | 4.6 |
+| runs of 1000 | 6.6 | 29.9 | 32.7 | 2.0 |
+| runs of 100 | 12.4 | 46.9 | 33.5 | 2.3 |
+| runs of 10 | 22.0 | 72.0 | 34.9 | 2.2 |
+| 2 keys per page | 30.6 | 27.4 | 35.9 | 4.8 |
+| random 62-bit | 32.2 | 118.0 | 37.6 | — |
+
+### A filtered scan: build + test every row (ms)
+
+What a filter costs end to end: build the set from the rows a filter passes, then test
+every row of a 20M-row table once (`make bench-scan`). `td` has ids 1..20M scanned in
+order, `tr` random 62-bit ids; filters pass a share of the rows chosen uniformly or in
+runs of 100 consecutive rows. Testing the rows is almost all of the time.
+
+| table | filter | paged bitmap 1/16 | paged bitmap 1/64 | CRoaring | sorted64 | flat bitmap |
+|---|---|---|---|---|---|---|
+| td | 0.1% uniform | 77 | 76 | 217 | 178 | 14 |
+| td | 1% uniform | 139 | 139 | 263 | 243 | 14 |
+| td | 10% uniform | 47 | 46 | 182 | 315 | 17 |
+| td | 50% uniform | 51 | 51 | 214 | 393 | 33 |
+| td | 0.1% runs of 100 | 38 | 38 | 184 | 176 | 14 |
+| td | 1% runs of 100 | 52 | 42 | 222 | 233 | 14 |
+| td | 10% runs of 100 | 50 | 45 | 273 | 301 | 17 |
+| td | 50% runs of 100 | 51 | 50 | 322 | 384 | 33 |
+| tr | 0.1% uniform | 229 | 229 | 501 | 200 | — |
+| tr | 1% uniform | 324 | 325 | 743 | 368 | — |
+| tr | 10% uniform | 597 | 593 | 1528 | 715 | — |
+| tr | 50% uniform | 2324 | 2321 | 6171 | 2565 | — |
+
+On sequential ids a flat bitmap over the key range is fastest when its memory is
+affordable (2.5 MB for 20M ids, at any filter rate); on random ids it is not an option.
+The paged bitmap is faster than CRoaring (1.9 to 6.4 times) and sorted64 in every case
+but the smallest random set (tr 0.1%, where sorted64 is 13% faster): 1.7 to 7.7 times
+faster than sorted64 on sequential ids, 1.1 to 1.2 times on random ids. A sparse ratio of 1/64
+makes clustered filters faster (runs of 100 at 1%: 52 to 42 ms) for more memory.
 
 ### Summary
 
 - **Never worse than a sorted array on memory** (at most 8 bytes per key), and up to
   60x smaller on dense keys.
 - **Random keys**: 8 bytes per key where CRoaring takes 81 to 93, built in 16 ms where
-  CRoaring takes 870 ms.
+  CRoaring takes about 820 ms.
 - **Dense and clustered keys**: the size of a flat bitmap, built faster than any
   alternative, 2 to 7 ns per lookup.
-- **Known costs**: with sparse pages (uniform 1%, runs of 10 to 100) it holds about
-  twice its serialized size, because segments are rounded to size classes and the
-  segment buffer to a power of two; pages of a few keys each (uniform 0.1%, 2 keys per
-  page) build in 17 to 25 ms, against 2 ms for sorted64 on keys in order.
+- **Sparse and clustered keys** (uniform 1%, runs of 10 to 1000): 1.1 to 2.5 bytes per
+  key, about the size of CRoaring (2.52 against 2.44 at uniform 1%) or smaller, and 1.6
+  to 4 times faster to test than CRoaring or sorted64.
+- **Known costs**: pages of a few keys each (uniform 0.1%, 2 keys per page) take 8 bytes
+  per key where CRoaring takes 3 to 6, and build in 17 to 25 ms, against 2 ms for
+  sorted64 on keys in order.
 
 ## Use
 
@@ -203,7 +242,8 @@ make            # build/libpbitmap.a
 make shared     # build/libpbitmap.so or .dylib
 make test       # unit tests, optimized and with UndefinedBehaviorSanitizer
 make comb       # the design test: 8 key shapes against a sorted reference
-make bench ROARING_DIR=/path/to/croaring   # the comparison above
+make bench ROARING_DIR=/path/to/croaring       # the comparison above
+make bench-scan ROARING_DIR=/path/to/croaring  # the filtered scan
 ```
 
 ### Go
@@ -270,6 +310,7 @@ src/pbitmap.c            C implementation (libc and pthreads only)
 tests/test_pbitmap.c     C unit tests
 tests/test_pbitmap_comb.c  standalone model of the design, checked and timed against sorted64
 bench/compare.c          memory and speed against CRoaring, sorted64 and a flat bitmap
+bench/scan.c             a filtered scan: build + test every row of a 20M-row table
 go/                      Go binding (cgo)
 python/                  Python binding (ctypes) and its tests
 docs/design.md           design, decisions and invariants

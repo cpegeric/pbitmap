@@ -8,7 +8,7 @@ BUILD = build
 # CRoaring for the benchmark: a directory with include/roaring.h and lib/libroaring.a.
 ROARING_DIR ?= /usr/local
 
-.PHONY: all lib shared test test-go test-python comb bench clean
+.PHONY: all lib shared test test-go test-python comb bench bench-scan clean
 
 all: lib
 
@@ -65,6 +65,13 @@ comb: $(BUILD)/test_pbitmap_comb
 
 bench: $(BUILD)/compare
 	$(BUILD)/compare
+
+$(BUILD)/scan: bench/scan.c src/pbitmap.c include/pbitmap.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(ROARING_DIR)/include -o $@ bench/scan.c src/pbitmap.c $(ROARING_DIR)/lib/libroaring.a $(LDLIBS)
+
+# A filtered scan: build the membership, then test every row of a 20M-row table once.
+bench-scan: $(BUILD)/scan
+	$(BUILD)/scan
 
 clean:
 	rm -rf $(BUILD)
