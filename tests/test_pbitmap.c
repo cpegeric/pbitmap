@@ -237,6 +237,33 @@ void test_merge(void) {
     free(want);
 }
 
+// A merge that promotes flat keys charges its page counters while they are live: a
+// refusal then asks for them on top of the new page's slot table (64 slots, 16 bytes each).
+void test_merge_counts_counters(void) {
+    printf("Testing merge budget with counters...\n");
+    void *d = NULL, *s = NULL;
+    uint64_t a[10], b[10];
+    for (int i = 0; i < 10; i++) {
+        a[i] = (uint64_t)i * 2;
+        b[i] = (uint64_t)i * 2 + 1;
+    }
+    CHECK(pbitmap_create(&d, 0, 0) == PBITMAP_OK && pbitmap_create(&s, 0, 0) == PBITMAP_OK, "create");
+    CHECK(pbitmap_add_fixed_from(d, a, sizeof(a), 8, 10, NULL, 0, 0, 0) == PBITMAP_OK, "add");
+    CHECK(pbitmap_add_fixed_from(s, b, sizeof(b), 8, 10, NULL, 0, 0, 0) == PBITMAP_OK, "add");
+    CHECK(pbitmap_finish(d, 0) == PBITMAP_OK && pbitmap_finish(s, 0) == PBITMAP_OK, "finish");
+    CHECK(pbitmap_pages(d) == 0 && pbitmap_pages(s) == 0, "flat keys only");
+    // 20 keys: 32 counters of 2 bytes
+    uint64_t budget = pbitmap_bytes(d) + 32 * 2;
+    CHECK(pbitmap_merge_all(d, &s, 1, budget) == PBITMAP_BUDGET, "refused");
+    CHECK(pbitmap_need(d) >= budget + 64 * 16, "need includes the counters");
+    int st;
+    while ((st = pbitmap_merge_all(d, &s, 1, budget)) == PBITMAP_BUDGET) budget = pbitmap_need(d);
+    CHECK(st == PBITMAP_OK && pbitmap_pages(d) == 1 && pbitmap_count(d) == 20, "merged into one page");
+    pbitmap_free(s);
+    pbitmap_free(d);
+}
+
+
 // head returns word i of the serialized header of pb.
 static uint64_t head(void *pb, int i) {
     size_t sz = pbitmap_serialized_size(pb);
@@ -569,6 +596,7 @@ int main(void) {
     test_widths_and_nulls();
     test_budget();
     test_merge();
+    test_merge_counts_counters();
     test_load_rejects();
     test_packed();
     test_regressions();

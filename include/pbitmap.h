@@ -97,8 +97,9 @@ bool pbitmap_contains(const void *pb, uint64_t key);
 void pbitmap_test_fixed(const void *pb, const void *key, size_t len, size_t elemsz,
                            size_t nitem, const void *nullmap, size_t nullmaplen,
                            void *result);
-// Calls fn on each key in ascending order until fn returns false.
-void pbitmap_foreach(const void *pb, bool (*fn)(uint64_t key, void *state), void *state);
+// Calls fn on each key in ascending order until fn returns false; PBITMAP_OOM when
+// allocation fails before any key.
+int pbitmap_foreach(const void *pb, bool (*fn)(uint64_t key, void *state), void *state);
 // The bytes of a finalized bitmap are the structure its reads use, at fixed places:
 // [magic][cap][npages][segment offsets][bitmaps][range words][flat keys][buckets][bucket
 // base][bucket shift] (10 u64), the page table (cap 16-byte slots: idx u64, offset u32,

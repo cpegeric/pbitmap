@@ -75,6 +75,7 @@ typedef struct {
   size_t *bstart;
   uint64_t added, lo, hi;
   uint64_t max_bytes, need;
+  uint64_t scratch;     // bytes of a merge's temporary buffers, charged to the budget
   size_t next;
 } pbitmap_t;
 
@@ -123,7 +124,7 @@ static uint64_t pb_bytes(const pbitmap_t *b) {
          (uint64_t)b->nchunks * (CHUNK * PAGE_BYTES + sizeof(uint64_t *)) +
          (uint64_t)b->keycap * sizeof(uint64_t) + (b->cnt ? b->keycap : 0) +
          (uint64_t)b->rwcap * sizeof(uint64_t) +
-         (b->bstart ? (uint64_t)(b->nb + 1) * sizeof(size_t) : 0);
+         (b->bstart ? (uint64_t)(b->nb + 1) * sizeof(size_t) : 0) + b->scratch;
 }
 
 // pb_fits reports whether extra bytes on top of the memory held stay within the
@@ -1205,7 +1206,9 @@ int pbitmap_merge_all(void *dst, void *const *srcs, size_t n, uint64_t max_bytes
           uint16_t *c = &cnt[pb_cslot(runs[r]->keys[i] >> BITS, nc)];
           if (*c < UINT16_MAX) (*c)++;
         }
+      d->scratch = (uint64_t)nc * sizeof(uint16_t);
       for (size_t r = 0; status == PBITMAP_OK && r <= n; r++) status = pb_promote(d, runs[r], cnt, nc);
+      d->scratch = 0;
       free(cnt);
     }
   }
@@ -1418,10 +1421,11 @@ static const pb_page_t **pb_sorted_pages(const pbitmap_t *b, bool *ok) {
 }
 
 // pb_walk calls fn on each key in ascending order; false when fn stops it or
-// allocation fails.
-static bool pb_walk(const pbitmap_t *b, bool (*fn)(uint64_t key, void *state), void *state) {
+// allocation fails, and *oom tells allocation failure.
+static bool pb_walk(const pbitmap_t *b, bool (*fn)(uint64_t key, void *state), void *state, bool *oom) {
   bool ok;
   const pb_page_t **pages = pb_sorted_pages(b, &ok);
+  *oom = !ok;
   if (!ok) return false;
   size_t ki = 0;
   for (size_t pi = 0; ok && pi < b->npages; pi++) {
@@ -1458,11 +1462,14 @@ static bool pb_put(uint64_t key, void *state) {
 size_t pbitmap_keys(const void *pb, uint64_t *out, size_t cap) {
   if (!pb) return 0;
   pb_out_t o = {out, 0, cap};
-  return pb_walk(pb, pb_put, &o) ? o.n : SIZE_MAX;
+  bool oom;
+  return pb_walk(pb, pb_put, &o, &oom) ? o.n : SIZE_MAX;
 }
 
-void pbitmap_foreach(const void *pb, bool (*fn)(uint64_t key, void *state), void *state) {
-  if (pb && fn) pb_walk(pb, fn, state);
+int pbitmap_foreach(const void *pb, bool (*fn)(uint64_t key, void *state), void *state) {
+  bool oom = false;
+  if (pb && fn) pb_walk(pb, fn, state, &oom);
+  return oom ? PBITMAP_OOM : PBITMAP_OK;
 }
 
 // ---- serialization: the bytes are the read-only set
