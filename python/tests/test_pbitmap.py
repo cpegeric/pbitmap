@@ -105,10 +105,13 @@ class PagedBitmapTest(unittest.TestCase):
         with PagedBitmap(sparse_ratio=128, entry_keys=4) as b:
             b.add(keys)
             data = b.serialize()
-        with PagedBitmap.deserialize(data) as c:
+        with PagedBitmap.load(data) as c:
             self.check(c, keys)
+            self.assertEqual(c.serialize(), data)
+            with self.assertRaises(ValueError):
+                c.add([1])
         with self.assertRaises(ValueError):
-            PagedBitmap.deserialize(data[:-3])
+            PagedBitmap.load(data[:-3])
 
 
     def test_byte_order_keeps_width(self):

@@ -290,13 +290,14 @@ func (b *Bitmap) MarshalBinary() ([]byte, error) {
 	return buf, nil
 }
 
-// Unmarshal returns the bitmap serialized in data, finalized.
+// Unmarshal loads the bitmap serialized in data: one copy, read where it lies. The
+// bitmap is read-only; Add and Merge return ErrInvalidInput.
 func Unmarshal(data []byte) (*Bitmap, error) {
 	if len(data) == 0 {
 		return nil, ErrInvalidInput
 	}
 	var ptr unsafe.Pointer
-	if err := status(C.pbitmap_deserialize(unsafe.Pointer(&data[0]), C.size_t(len(data)), &ptr), nil); err != nil {
+	if err := status(C.pbitmap_load(unsafe.Pointer(&data[0]), C.size_t(len(data)), &ptr), nil); err != nil {
 		return nil, err
 	}
 	b := &Bitmap{ptr: ptr, finalized: true}

@@ -15,6 +15,7 @@
 package pbitmap
 
 import (
+	"bytes"
 	"errors"
 	"math/rand"
 	"slices"
@@ -180,6 +181,13 @@ func TestOptionsAndSerialization(t *testing.T) {
 	}
 	defer c.Free()
 	check(t, c, distinct(keys))
+	again, err := c.MarshalBinary()
+	if err != nil || !bytes.Equal(again, data) {
+		t.Fatalf("a loaded bitmap writes other bytes: %v", err)
+	}
+	if err := Add(c, []uint64{1}); err == nil {
+		t.Fatal("a loaded bitmap took a key")
+	}
 	if _, err := Unmarshal(data[:len(data)-3]); err == nil {
 		t.Fatal("truncated bytes were accepted")
 	}

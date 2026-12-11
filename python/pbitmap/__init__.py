@@ -68,7 +68,7 @@ for _name, _res, _args in [
     ("pbitmap_test_fixed", None, [_vp, _vp, _sz, _sz, _sz, _vp, _sz, _vp]),
     ("pbitmap_serialized_size", _sz, [_vp]),
     ("pbitmap_serialize_into", ctypes.c_bool, [_vp, _vp, _sz]),
-    ("pbitmap_deserialize", ctypes.c_int, [_vp, _sz, ctypes.POINTER(_vp)]),
+    ("pbitmap_load", ctypes.c_int, [_vp, _sz, ctypes.POINTER(_vp)]),
 ]:
     _fn = getattr(_lib, _name)
     _fn.restype, _fn.argtypes = _res, _args
@@ -272,13 +272,14 @@ class PagedBitmap:
         return bytes(buf)
 
     @classmethod
-    def deserialize(cls, data):
-        """Returns the bitmap serialized in data."""
+    def load(cls, data):
+        """Returns the bitmap serialized in data, read where it lies after one copy;
+        it is read-only (add and merge raise ValueError)."""
         data = bytes(data)
         if not data:
             raise ValueError("pbitmap: invalid input")
         ptr = _vp()
-        _check(_lib.pbitmap_deserialize(data, len(data), ctypes.byref(ptr)))
+        _check(_lib.pbitmap_load(data, len(data), ctypes.byref(ptr)))
         b = cls(_ptr=ptr.value)
         b._finalized = True
         return b

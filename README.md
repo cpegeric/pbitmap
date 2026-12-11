@@ -112,21 +112,22 @@ The paged bitmap counts its own allocations; CRoaring counts its live `malloc` b
 
 ### Disk (bytes per key, serialized)
 
-A range bitmap is written as its offsets, so a packed set can be smaller in memory than
-serialized (runs of 100).
+The serialized bytes are the finalized set itself (page table, segments, bitmaps, range
+words, flat keys and their bucket index), so they are the size of the set in memory, and
+`pbitmap_load` reads them where they lie after one copy.
 
 | keys | paged bitmap | CRoaring (portable, after `run_optimize`) | sorted64 |
 |---|---|---|---|
 | dense 100% | 0.13 | 0.00 | 8 |
-| dense 50% | 0.25 | 0.25 | 8 |
-| dense 10% | 1.27 | 1.25 | 8 |
-| uniform 1% | 2.23 | 2.01 | 8 |
-| uniform 0.1% | 8.00 | 2.12 | 8 |
+| dense 50% | 0.26 | 0.25 | 8 |
+| dense 10% | 1.32 | 1.25 | 8 |
+| uniform 1% | 2.52 | 2.01 | 8 |
+| uniform 0.1% | 8.01 | 2.12 | 8 |
 | runs of 1000 | 1.07 | 0.01 | 8 |
-| runs of 100 | 2.10 | 0.05 | 8 |
-| runs of 10 | 2.11 | 0.41 | 8 |
-| 2 keys per page | 8.00 | 2.50 | 8 |
-| random 62-bit | 8.00 | 21.99 | 8 |
+| runs of 100 | 1.51 | 0.05 | 8 |
+| runs of 10 | 2.26 | 0.41 | 8 |
+| 2 keys per page | 8.02 | 2.50 | 8 |
+| random 62-bit | 8.02 | 21.99 | 8 |
 
 ### Build time (ms for 2M keys)
 
@@ -296,7 +297,7 @@ with PagedBitmap(sparse_ratio=16, entry_keys=16) as b:
     len(b), b.range(), b.memory_bytes
     data = b.serialize()
 
-c = PagedBitmap.deserialize(data)
+c = PagedBitmap.load(data)  # read-only
 ```
 
 `merge(*others)` combines parallel collectors; `memory_limit=` raises `BudgetError` with

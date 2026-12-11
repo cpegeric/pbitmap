@@ -84,8 +84,7 @@ its first to last key, kept when they take at most the sparse ratio's bits per k
 (16 bits at 1/16, the same rule that makes a whole page a bitmap). The packed form is
 only read: adding to, finishing or merging a packed set first unpacks it into segments
 of size classes, within the budget of that call. When the packed form does not fit the
-budget of `finalize`, the set stays unpacked and is still readable. A range bitmap is
-serialized as its offsets, so the serialized form does not change.
+budget of `finalize`, the set stays unpacked and is still readable.
 
 ### Reads
 
@@ -96,11 +95,19 @@ serialization are in ascending key order.
 
 ### Serialization
 
-`[npages u64][nflat u64]`, then per page in ascending order `[idx u64][kind | n << 8]`
-followed by its sorted 16-bit offsets padded to 8 bytes or its bitmap words, then the
-flat keys in ascending order. Deserialization checks the layout against the length of
-the bytes; bytes that fail the checks are rejected, and bytes that pass load a set whose
-reads stay within its memory.
+The bytes of a finalized set are its read structures, with every reference an offset
+into them: a header of 10 words (magic, page table size, pages, 16-bit offsets, bitmaps,
+range words, flat keys, buckets, bucket base and shift), the page table as it is hashed,
+the sorted offsets of the segments (exactly their size, padded to 8 bytes), the bitmaps,
+the range words (per range page its word count, then its words), the flat keys in
+ascending order and the buckets' first keys. `pbitmap_load` copies them into one block,
+checks them once, and the reads use them where they lie: no page table, segment or
+bucket index is rebuilt. The checks bound every count by the length, require each page to
+be found by its own lookup, sorted offsets within the page, bitmaps and range words that
+are not empty at their ends, range pages within their page with their key count, sorted
+flat keys in their buckets and on no page with storage; bytes that fail them are
+rejected. A loaded set is read-only: `add` and `merge_all` refuse it, and
+`pbitmap_free` frees its one block.
 
 ## Invariants
 
@@ -117,8 +124,7 @@ Every call that allocates (`add`, `finish`, `merge_all`, `finalize`) takes a byt
 it makes room for an operation before changing anything, and when the room would exceed
 the budget it stops with `PBITMAP_BUDGET`, the memory it needs (`pbitmap_need`), and
 for `add` the first row not added (`pbitmap_next`). Repeating the call with that
-budget completes it. A serialized set needs at most 4 times its size plus 128 bytes per
-page to load.
+budget completes it. A serialized set loads into its size plus a header.
 
 ## Alternatives rejected
 

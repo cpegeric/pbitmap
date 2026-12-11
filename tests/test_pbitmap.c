@@ -64,13 +64,31 @@ static void check(void *pb, const uint64_t *want, size_t n, const char *msg) {
     pbitmap_test_fixed(pb, want, n * 8, 8, n, NULL, 0, res);
     for (size_t i = 0; i < n; i++) CHECK(res[i] == 1, msg);
     size_t sz = pbitmap_serialized_size(pb);
-    uint8_t *buf = malloc(sz);
+    uint8_t *buf = malloc(sz), *again = malloc(sz);
     CHECK(pbitmap_serialize_into(pb, buf, sz), msg);
     void *back = NULL;
-    CHECK(pbitmap_deserialize(buf, sz, &back) == PBITMAP_OK, msg);
+    CHECK(pbitmap_load(buf, sz, &back) == PBITMAP_OK, msg);
     CHECK(pbitmap_count(back) == n && pbitmap_keys(back, got, n) == n, msg);
     CHECK(n == 0 || memcmp(got, want, n * 8) == 0, msg);
+    uint64_t blo, bhi;
+    CHECK(pbitmap_range(back, &blo, &bhi) == (n > 0) && (n == 0 || (blo == want[0] && bhi == want[n - 1])), msg);
+    for (size_t i = 0; i < n; i++) {
+        CHECK(pbitmap_contains(back, want[i]), msg);
+        if (want[i] + 1 != (i + 1 < n ? want[i + 1] : 0)) CHECK(!pbitmap_contains(back, want[i] + 1), msg);
+    }
+    pbitmap_test_fixed(back, want, n * 8, 8, n, NULL, 0, res);
+    for (size_t i = 0; i < n; i++) CHECK(res[i] == 1, msg);
+    // a loaded set writes the same bytes and takes no keys
+    CHECK(pbitmap_serialized_size(back) == sz && pbitmap_serialize_into(back, again, sz), msg);
+    CHECK(memcmp(buf, again, sz) == 0, msg);
+    const uint64_t extra = 7;
+    CHECK(pbitmap_add_fixed(back, &extra, 8, 8, 1, NULL, 0) == PBITMAP_INVALID_INPUT, msg);
+    void *srcs[1] = {back}, *dst = NULL;
+    CHECK(pbitmap_create(&dst, 0, 0) == PBITMAP_OK, msg);
+    CHECK(pbitmap_merge_all(dst, srcs, 1, 0) == PBITMAP_INVALID_INPUT, msg);
+    pbitmap_free(dst);
     pbitmap_free(back);
+    free(again);
     free(buf);
     free(res);
     free(got);
@@ -219,26 +237,150 @@ void test_merge(void) {
     free(want);
 }
 
-// Corrupt serializations are rejected.
-void test_deserialize_rejects(void) {
-    printf("Testing deserialize validation...\n");
-    uint64_t k[] = {5, 1 << 20, 3 << 20};
-    void *pb = NULL, *back = NULL;
-    CHECK(pbitmap_create(&pb, 0, 0) == PBITMAP_OK, "create");
-    CHECK(pbitmap_add_fixed(pb, k, sizeof(k), 8, 3, NULL, 0) == PBITMAP_OK, "add");
+// head returns word i of the serialized header of pb.
+static uint64_t head(void *pb, int i) {
     size_t sz = pbitmap_serialized_size(pb);
     uint8_t *buf = malloc(sz);
     CHECK(pbitmap_serialize_into(pb, buf, sz), "serialize");
-    CHECK(pbitmap_deserialize(buf, sz - 1, &back) == PBITMAP_INVALID_INPUT, "short");
-    uint64_t swap;
-    memcpy(&swap, buf + 16, 8);
-    memcpy(buf + 16, buf + 24, 8);
-    memcpy(buf + 24, &swap, 8);
-    CHECK(pbitmap_deserialize(buf, sz, &back) == PBITMAP_INVALID_INPUT, "unsorted keys");
-    uint64_t huge[2] = {UINT64_MAX, 0};
-    CHECK(pbitmap_deserialize(huge, sizeof(huge), &back) == PBITMAP_INVALID_INPUT, "page count");
+    uint64_t w;
+    memcpy(&w, buf + (size_t)i * 8, 8);
     free(buf);
-    pbitmap_free(pb);
+    return w;
+}
+
+// bitmaps and range_words are the bitmaps and the range words (counts included) pb holds.
+static uint64_t bitmaps(void *pb) { return head(pb, 4); }
+static uint64_t range_words(void *pb) { return head(pb, 5); }
+
+// rejected reports whether the bytes of pb, changed by edit, fail to load; the unchanged
+// bytes load.
+static int rejected(void *pb, size_t cut, void (*edit)(uint8_t *buf, size_t sz)) {
+    size_t sz = pbitmap_serialized_size(pb);
+    uint8_t *buf = malloc(sz);
+    void *back = NULL;
+    CHECK(pbitmap_serialize_into(pb, buf, sz), "serialize");
+    CHECK(pbitmap_load(buf, sz, &back) == PBITMAP_OK, "control loads");
+    pbitmap_free(back);
+    back = NULL;
+    if (edit) edit(buf, sz);
+    const int status = pbitmap_load(buf, sz - cut, &back);
+    CHECK(back == NULL, "no set on a rejected load");
+    free(buf);
+    return status == PBITMAP_INVALID_INPUT;
+}
+
+static void put64(uint8_t *buf, size_t at, uint64_t v) { memcpy(buf + at, &v, 8); }
+static uint64_t get64(const uint8_t *buf, size_t at) {
+    uint64_t v;
+    memcpy(&v, buf + at, 8);
+    return v;
+}
+// the page table follows the 10-word header; the flat keys of a set without pages follow it
+#define HEAD_BYTES 80
+static size_t seg_at(const uint8_t *buf) { return HEAD_BYTES + get64(buf, 8) * 16; }
+static size_t rw_at(const uint8_t *buf) {
+    return seg_at(buf) + ((get64(buf, 24) * 2 + 7) & ~(size_t)7) + get64(buf, 32) * (1u << (PBITMAP_PAGE_BITS - 3));
+}
+// slot_of returns the place of the first used slot.
+static size_t slot_of(const uint8_t *buf) {
+    const size_t cap = get64(buf, 8);
+    for (size_t i = 0; i < cap; i++)
+        if (buf[HEAD_BYTES + i * 16 + 15]) return HEAD_BYTES + i * 16;
+    return 0;
+}
+static void bad_magic(uint8_t *buf, size_t sz) { (void)sz; buf[0] ^= 1; }
+static void swap_flat_keys(uint8_t *buf, size_t sz) {
+    (void)sz;
+    const uint64_t a = get64(buf, HEAD_BYTES), b = get64(buf, HEAD_BYTES + 8);
+    put64(buf, HEAD_BYTES, b);
+    put64(buf, HEAD_BYTES + 8, a);
+}
+static void full_table(uint8_t *buf, size_t sz) { (void)sz; put64(buf, 16, get64(buf, 8)); }
+static void wrong_bucket_shift(uint8_t *buf, size_t sz) { (void)sz; put64(buf, 72, 64); }
+static void unsorted_offsets(uint8_t *buf, size_t sz) {
+    (void)sz;
+    uint16_t o[2];
+    memcpy(o, buf + seg_at(buf), 4);
+    const uint16_t t = o[0];
+    o[0] = o[1];
+    o[1] = t;
+    memcpy(buf + seg_at(buf), o, 4);
+}
+static void offset_past_page(uint8_t *buf, size_t sz) {
+    (void)sz;
+    const uint16_t o = 1u << PBITMAP_PAGE_BITS;
+    memcpy(buf + seg_at(buf) + 2 * 19, &o, 2);
+}
+// moves the page's slot by one, off the place its hash gives
+static void moved_slot(uint8_t *buf, size_t sz) {
+    (void)sz;
+    const size_t cap = get64(buf, 8), at = (slot_of(buf) - HEAD_BYTES) / 16;
+    uint8_t slot[16];
+    memcpy(slot, buf + HEAD_BYTES + at * 16, 16);
+    memset(buf + HEAD_BYTES + at * 16, 0, 16);
+    memcpy(buf + HEAD_BYTES + ((at + 1) % cap) * 16, slot, 16);
+}
+static void empty_bitmap(uint8_t *buf, size_t sz) {
+    (void)sz;
+    memset(buf + seg_at(buf), 0, 1u << (PBITMAP_PAGE_BITS - 3));
+}
+static void range_too_long(uint8_t *buf, size_t sz) { (void)sz; put64(buf, rw_at(buf), get64(buf, rw_at(buf)) + 1); }
+static void range_empty_first_word(uint8_t *buf, size_t sz) { (void)sz; put64(buf, rw_at(buf) + 8, 0); }
+static void range_past_page(uint8_t *buf, size_t sz) { (void)sz; buf[slot_of(buf) + 14] = 255; }
+static void range_wrong_count(uint8_t *buf, size_t sz) {
+    (void)sz;
+    uint16_t n;
+    memcpy(&n, buf + slot_of(buf) + 12, 2);
+    n++;
+    memcpy(buf + slot_of(buf) + 12, &n, 2);
+}
+
+// Bytes pbitmap_serialize_into does not write are rejected.
+void test_load_rejects(void) {
+    printf("Testing load validation...\n");
+    uint64_t k[] = {5, 1 << 20, 3 << 20};
+    void *flat = NULL, *seg = NULL, *bm = NULL, *rng = NULL;
+    CHECK(pbitmap_create(&flat, 0, 0) == PBITMAP_OK, "create");
+    CHECK(pbitmap_add_fixed(flat, k, sizeof(k), 8, 3, NULL, 0) == PBITMAP_OK, "add");
+    CHECK(pbitmap_pages(flat) == 0 && pbitmap_buffer_keys(flat) == 3, "3 flat keys");
+    CHECK(rejected(flat, 1, NULL), "short");
+    CHECK(rejected(flat, 0, bad_magic), "magic");
+    CHECK(rejected(flat, 0, swap_flat_keys), "unsorted flat keys");
+    CHECK(rejected(flat, 0, wrong_bucket_shift), "bucket shift");
+    // 20 keys 600 apart stay offsets: their words hold more than the ratio's bits per key
+    uint64_t s[20];
+    for (int i = 0; i < 20; i++) s[i] = (7ULL << PBITMAP_PAGE_BITS) + (uint64_t)i * 400;
+    CHECK(pbitmap_create(&seg, 0, 0) == PBITMAP_OK, "create");
+    CHECK(pbitmap_add_fixed(seg, s, sizeof(s), 8, 20, NULL, 0) == PBITMAP_OK, "add");
+    CHECK(pbitmap_pages(seg) == 1 && head(seg, 3) == 20, "one segment");
+    CHECK(rejected(seg, 0, full_table), "a table with no empty slot");
+    CHECK(rejected(seg, 0, unsorted_offsets), "unsorted offsets");
+    CHECK(rejected(seg, 0, offset_past_page), "offset past the page");
+    CHECK(rejected(seg, 0, moved_slot), "a slot its lookup does not reach");
+    uint64_t d[600];
+    for (int i = 0; i < 600; i++) d[i] = (9ULL << PBITMAP_PAGE_BITS) + (uint64_t)i;
+    CHECK(pbitmap_create(&bm, 0, 0) == PBITMAP_OK, "create");
+    CHECK(pbitmap_add_fixed(bm, d, sizeof(d), 8, 600, NULL, 0) == PBITMAP_OK, "add");
+    CHECK(bitmaps(bm) == 1 && head(bm, 3) == 0, "one bitmap");
+    CHECK(rejected(bm, 0, empty_bitmap), "an empty bitmap");
+    // 20 consecutive keys are a range page of one word
+    uint64_t r[20];
+    for (int i = 0; i < 20; i++) r[i] = (11ULL << PBITMAP_PAGE_BITS) + 100 + (uint64_t)i;
+    CHECK(pbitmap_create(&rng, 0, 0) == PBITMAP_OK, "create");
+    CHECK(pbitmap_add_fixed(rng, r, sizeof(r), 8, 20, NULL, 0) == PBITMAP_OK, "add");
+    CHECK(range_words(rng) == 2 && head(rng, 3) == 0, "one range page");
+    CHECK(rejected(rng, 0, range_too_long), "range words past the area");
+    CHECK(rejected(rng, 0, range_empty_first_word), "range with an empty first word");
+    CHECK(rejected(rng, 0, range_past_page), "range past the page");
+    CHECK(rejected(rng, 0, range_wrong_count), "range with a wrong key count");
+    uint64_t huge[10] = {0, UINT64_MAX, 0, 0, 0, 0, 0, 0, 0, 0};
+    memcpy(huge, (uint8_t[]){0x4D, 0x4F, 0x4D, 0x42, 0x50, 0x32, 0, 0}, 8);
+    void *back = NULL;
+    CHECK(pbitmap_load(huge, sizeof(huge), &back) == PBITMAP_INVALID_INPUT && !back, "page count");
+    pbitmap_free(flat);
+    pbitmap_free(seg);
+    pbitmap_free(bm);
+    pbitmap_free(rng);
 }
 
 // The thresholds set at create decide a page's form: a bitmap from 1/sparse_ratio of its
@@ -273,9 +415,7 @@ void test_thresholds(void) {
             CHECK(pbitmap_finalize(pb, 0) == PBITMAP_OK, "finalize");
         }
         CHECK(pbitmap_pages(pb) == 2 && pbitmap_buffer_keys(pb) == 2, "a bitmap, a segment and 2 flat keys");
-        // header, a bitmap page (header and 1 KB), a 10-offset segment page (header and 24
-        // bytes) and 2 flat keys
-        CHECK(pbitmap_serialized_size(pb) == 16 + (16 + page / 8) + (16 + 24) + 2 * 8, "a bitmap and a segment");
+        CHECK(bitmaps(pb) == 1, "a bitmap and a sparse page");
         memcpy(want, k, n * 8);
         check(pb, want, distinct(want, n), "thresholds");
         pbitmap_free(pb);
@@ -284,7 +424,7 @@ void test_thresholds(void) {
     for (int i = 0; i < 1000; i++) big[i] = 5 * page + (uint64_t)i * 3;
     CHECK(pbitmap_create(&pb, span / 2048, 0) == PBITMAP_OK, "create");
     CHECK(pbitmap_add_fixed(pb, big, sizeof(big), 8, 1000, NULL, 0) == PBITMAP_OK, "add");
-    CHECK(pbitmap_pages(pb) == 1 && pbitmap_serialized_size(pb) == 16 + 16 + 2000, "a 1000-key segment");
+    CHECK(pbitmap_pages(pb) == 1 && bitmaps(pb) == 0, "a 1000-key sparse page");
     check(pb, big, 1000, "large segment");
     pbitmap_free(pb);
 }
@@ -388,7 +528,7 @@ void test_regressions(void) {
         CHECK(pbitmap_add_fixed_from(pb, k, 300 * 8, 8, 300, NULL, 0, 0, 0) == PBITMAP_OK, "first run");
         CHECK(pbitmap_add_fixed_from(pb, k + 300, (n - 300) * 8, 8, n - 300, NULL, 0, 0, 0) == PBITMAP_OK, "second run");
         CHECK(pbitmap_finalize(pb, 0) == PBITMAP_OK, "finalize");
-        CHECK(pbitmap_serialized_size(pb) == (repeated ? 16u + 16 + 600 : 16u + 16 + 1024), "page form by distinct keys");
+        CHECK(pbitmap_pages(pb) == 1 && bitmaps(pb) == (repeated ? 0u : 1u), "page form by distinct keys");
         for (size_t i = 0; i < distinct_keys; i++) want[i] = i;
         check(pb, want, distinct_keys, "repeated runs");
         pbitmap_free(pb);
@@ -402,7 +542,7 @@ void test_regressions(void) {
         CHECK(pbitmap_create(&dst, (uint32_t)ratio, 0) == PBITMAP_OK && pbitmap_create(&src, 16, 0) == PBITMAP_OK, "create");
         CHECK(pbitmap_add_fixed_from(src, k, sizeof(k), 8, 300, NULL, 0, 0, 0) == PBITMAP_OK, "add");
         CHECK(pbitmap_merge_all(dst, &src, 1, 0) == PBITMAP_OK, "merge");
-        CHECK(pbitmap_serialized_size(dst) == (ratio == 64 ? 16u + 16 + 1024 : 16u + 16 + 600), "destination threshold");
+        CHECK(pbitmap_pages(dst) == 1 && bitmaps(dst) == (ratio == 64 ? 1u : 0u), "destination threshold");
         check(dst, k, 300, "merged page");
         pbitmap_free(dst);
         pbitmap_free(src);
@@ -429,7 +569,7 @@ int main(void) {
     test_widths_and_nulls();
     test_budget();
     test_merge();
-    test_deserialize_rejects();
+    test_load_rejects();
     test_packed();
     test_regressions();
     printf("All pbitmap tests passed\n");
