@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"errors"
 	"math/rand"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -254,4 +255,61 @@ func TestMergeResumesAfterMemoryLimit(t *testing.T) {
 	if src.ptr != nil {
 		t.Fatal("a successful merge frees its sources")
 	}
+}
+
+// Merging b into itself keeps b.
+func TestMergeSelf(t *testing.T) {
+	b := New()
+	defer b.Free()
+	if err := Add(b, []uint64{1, 2, 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Merge(b); err != nil {
+		t.Fatal(err)
+	}
+	check(t, b, []uint64{1, 2, 3})
+}
+
+// A read whose C call is the bitmap's last use is not freed by the finalizer while C
+// reads it.
+func TestReadKeepsBitmapAlive(t *testing.T) {
+	keys := make([]uint64, 1<<21)
+	for i := range keys {
+		keys[i] = uint64(i) * 2654435761
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				runtime.GC()
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	for i := 0; i < 5; i++ {
+		n := 0
+		for _, v := range testAsLastUse(keys) {
+			n += int(v)
+		}
+		if n != len(keys) {
+			t.Fatalf("iteration %d: %d of %d keys found", i, n, len(keys))
+		}
+	}
+}
+
+//go:noinline
+func testAsLastUse(keys []uint64) []uint8 {
+	b := New()
+	if err := Add(b, keys); err != nil {
+		panic(err)
+	}
+	if err := b.Finalize(); err != nil {
+		panic(err)
+	}
+	return Test(b, keys, nil)
 }

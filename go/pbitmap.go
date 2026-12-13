@@ -124,6 +124,7 @@ func status(s C.int, b *Bitmap) error {
 
 // Free releases the bitmap's memory. It is safe to call more than once.
 func (b *Bitmap) Free() {
+	defer runtime.KeepAlive(b)
 	if b.ptr != nil {
 		C.pbitmap_free(b.ptr)
 		b.ptr = nil
@@ -142,6 +143,7 @@ func Add[T Key](b *Bitmap, keys []T) error {
 
 // AddFrom adds keys[start:].
 func AddFrom[T Key](b *Bitmap, keys []T, start int) error {
+	defer runtime.KeepAlive(b)
 	if b.ptr == nil {
 		return ErrFreed
 	}
@@ -157,22 +159,26 @@ func AddFrom[T Key](b *Bitmap, keys []T, start int) error {
 	return status(s, b)
 }
 
-// Merge adds the keys of others to b and, once it succeeds, frees others. Collectors
-// filled in parallel are merged once, with the leftover flat keys sorted on threads.
-// When it stops with an error others are kept: repeat Merge (after a *BudgetError, with
-// a larger limit) or free them.
+// Merge adds the keys of others to b and, once it succeeds, frees others (b itself,
+// if passed, is kept). Collectors filled in parallel are merged once, with the leftover
+// flat keys sorted on threads. When it stops with an error others are kept: repeat Merge
+// (after a *BudgetError, with a larger limit) or free them.
 func (b *Bitmap) Merge(others ...*Bitmap) error {
+	defer runtime.KeepAlive(others)
 	if err := b.merge(others); err != nil {
 		b.finalized = false
 		return err
 	}
 	for _, o := range others {
-		o.Free()
+		if o != b {
+			o.Free()
+		}
 	}
 	return nil
 }
 
 func (b *Bitmap) merge(others []*Bitmap) error {
+	defer runtime.KeepAlive(b)
 	if b.ptr == nil {
 		return ErrFreed
 	}
@@ -191,10 +197,8 @@ func (b *Bitmap) merge(others []*Bitmap) error {
 	if len(srcs) == 0 {
 		return b.Finalize()
 	}
-	arr := (*[1 << 28]unsafe.Pointer)(C.malloc(C.size_t(len(srcs)) * C.size_t(unsafe.Sizeof(unsafe.Pointer(nil)))))[:len(srcs):len(srcs)]
-	defer C.free(unsafe.Pointer(&arr[0]))
-	copy(arr, srcs)
-	if err := status(C.pbitmap_merge_all(b.ptr, &arr[0], C.size_t(len(srcs)), C.uint64_t(b.limit)), b); err != nil {
+	// srcs holds only C pointers, so cgo lets C read it in place.
+	if err := status(C.pbitmap_merge_all(b.ptr, &srcs[0], C.size_t(len(srcs)), C.uint64_t(b.limit)), b); err != nil {
 		return err
 	}
 	b.finalized = true
@@ -204,6 +208,7 @@ func (b *Bitmap) merge(others []*Bitmap) error {
 // Finalize readies the bitmap for reads. Read methods finalize on first use; call
 // Finalize first when several goroutines read the bitmap.
 func (b *Bitmap) Finalize() error {
+	defer runtime.KeepAlive(b)
 	if b.ptr == nil {
 		return ErrFreed
 	}
@@ -225,6 +230,7 @@ func (b *Bitmap) ready() {
 
 // Contains reports whether key is in the bitmap.
 func (b *Bitmap) Contains(key uint64) bool {
+	defer runtime.KeepAlive(b)
 	b.ready()
 	return bool(C.pbitmap_contains(b.ptr, C.uint64_t(key)))
 }
@@ -232,6 +238,7 @@ func (b *Bitmap) Contains(key uint64) bool {
 // Test sets out[i] to 1 when keys[i] is in the bitmap and 0 when not, and returns out,
 // which is grown to len(keys).
 func Test[T Key](b *Bitmap, keys []T, out []uint8) []uint8 {
+	defer runtime.KeepAlive(b)
 	b.ready()
 	if cap(out) < len(keys) {
 		out = make([]uint8, len(keys))
@@ -250,12 +257,14 @@ func Test[T Key](b *Bitmap, keys []T, out []uint8) []uint8 {
 
 // Count returns the number of distinct keys.
 func (b *Bitmap) Count() uint64 {
+	defer runtime.KeepAlive(b)
 	b.ready()
 	return uint64(C.pbitmap_count(b.ptr))
 }
 
 // Range returns the smallest and largest key; ok is false when the bitmap is empty.
 func (b *Bitmap) Range() (lo, hi uint64, ok bool) {
+	defer runtime.KeepAlive(b)
 	var l, h C.uint64_t
 	ok = bool(C.pbitmap_range(b.ptr, &l, &h))
 	return uint64(l), uint64(h), ok
@@ -263,6 +272,7 @@ func (b *Bitmap) Range() (lo, hi uint64, ok bool) {
 
 // Keys returns the keys in ascending order.
 func (b *Bitmap) Keys() []uint64 {
+	defer runtime.KeepAlive(b)
 	n := b.Count()
 	out := make([]uint64, n)
 	if n == 0 {
@@ -275,10 +285,14 @@ func (b *Bitmap) Keys() []uint64 {
 }
 
 // MemoryBytes returns the memory the bitmap holds.
-func (b *Bitmap) MemoryBytes() uint64 { return uint64(C.pbitmap_bytes(b.ptr)) }
+func (b *Bitmap) MemoryBytes() uint64 {
+	defer runtime.KeepAlive(b)
+	return uint64(C.pbitmap_bytes(b.ptr))
+}
 
 // MarshalBinary returns the serialized bitmap.
 func (b *Bitmap) MarshalBinary() ([]byte, error) {
+	defer runtime.KeepAlive(b)
 	if err := b.Finalize(); err != nil {
 		return nil, err
 	}
