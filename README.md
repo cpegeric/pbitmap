@@ -246,6 +246,8 @@ make test       # unit tests, optimized and with UndefinedBehaviorSanitizer
 make comb       # the design test: 8 key shapes against a sorted reference
 make bench ROARING_DIR=/path/to/croaring       # the comparison above
 make bench-scan ROARING_DIR=/path/to/croaring  # the filtered scan
+make bench-build                               # build cost in batches of 8192: one set,
+                                               # 8 collectors merged, adds after a finalize
 ```
 
 ### Go

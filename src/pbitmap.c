@@ -194,10 +194,15 @@ static int pb_ensure_bm(pbitmap_t *b) {
   return PBITMAP_OK;
 }
 
-// pb_ensure_flat makes room for one flat key and its counters.
+// pb_ensure_flat makes room for one flat key and its counters. The capacity is a power of
+// two, as the counters' slot mask needs: a finalized set's flat keys are trimmed to their
+// count, and its first add rounds them up again.
 static int pb_ensure_flat(pbitmap_t *b) {
-  size_t cap = b->keycap;
-  if (b->nkeys == cap) cap = cap ? cap * 2 : MIN_KEYS;
+  size_t cap = MIN_KEYS;
+  while (cap < b->keycap || cap <= b->nkeys) {
+    if (cap > SIZE_MAX / 2) return PBITMAP_OOM;
+    cap *= 2;
+  }
   if (cap > SIZE_MAX / sizeof(uint64_t)) return PBITMAP_OOM;
   const uint64_t grow = cap != b->keycap ? (uint64_t)cap * sizeof(uint64_t) : 0;
   if (!pb_fits(b, grow + cap)) return PBITMAP_BUDGET;
@@ -315,9 +320,6 @@ static inline void pb_add_off(pbitmap_t *b, pb_page_t *p, uint16_t o) {
     pb_bm(b, p->off)[o >> 6] |= 1ULL << (o & 63);
     return;
   }
-  // a sorted segment drops a duplicate and stays sorted for an ascending offset
-  if (p->kind == SEG && p->n && pb_page_has(b, p, o)) return;
-  const bool asc = p->kind == SEG && (p->n == 0 || b->seg[p->off + p->n - 1] < o);
   if (p->n == (1u << p->cls)) {
     const uint32_t off = pb_blk_alloc(b, p->cls + 1);
     memcpy(b->seg + off, b->seg + p->off, p->n * sizeof(uint16_t));
@@ -326,7 +328,7 @@ static inline void pb_add_off(pbitmap_t *b, pb_page_t *p, uint16_t o) {
     p->cls++;
   }
   b->seg[p->off + p->n++] = o;
-  p->kind = asc ? SEG : SEG | UNSORTED;
+  p->kind = SEG | UNSORTED;
 }
 
 // pb_sort_seg sorts and deduplicates a segment through a page-sized scratch bitmap.
@@ -825,27 +827,45 @@ int pbitmap_finish(void *pb, uint64_t max_bytes) {
 // ---- merge
 
 // pb_merge_page adds the finished page s of src into dst.
-static int pb_merge_page(pbitmap_t *d, const pbitmap_t *src, const pb_page_t *s) {
-  int status;
-  pb_page_t *p = pb_find(d, s->idx);
-  if (s->kind == BITMAP && (!p || p->kind != BITMAP)) {
-    const uint64_t *w = pb_bm(src, s->off);
-    uint32_t n = 0;
-    for (uint32_t j = 0; j < WORDS; j++) n += (uint32_t)__builtin_popcountll(w[j]);
-    if (n < d->dense) {
-      uint16_t o[SPAN];
-      uint32_t m = 0;
-      for (uint32_t j = 0; j < WORDS; j++)
-        for (uint64_t x = w[j]; x; x &= x - 1) o[m++] = (uint16_t)(j * 64 + (uint32_t)__builtin_ctzll(x));
-      pb_page_t t = *s;
-      t.kind = SEG;
-      t.n = (uint16_t)m;
-      t.off = 0;
-      pbitmap_t tmp = *src;
-      tmp.seg = o;
-      return pb_merge_page(d, &tmp, &t);
+static inline __attribute__((always_inline)) int pb_merge_page_body(pbitmap_t *d, const pbitmap_t *src, const pb_page_t *s);
+
+// pb_merge_sparse_bitmap merges a source bitmap page holding fewer keys than d's bitmap
+// threshold as a sorted segment, so the page takes d's form. It is apart from
+// pb_merge_page so that the page's offsets on its stack cost only this rare case.
+__attribute__((noinline, cold)) static int pb_merge_sparse_bitmap(pbitmap_t *d, const pbitmap_t *src,
+                                                                const pb_page_t *s) {
+  const uint64_t *w = pb_bm(src, s->off);
+  uint16_t o[SPAN];
+  uint32_t m = 0;
+  for (uint32_t j = 0; j < WORDS; j++)
+    for (uint64_t x = w[j]; x; x &= x - 1) o[m++] = (uint16_t)(j * 64 + (uint32_t)__builtin_ctzll(x));
+  pb_page_t t = *s;
+  t.kind = SEG;
+  t.n = (uint16_t)m;
+  t.off = 0;
+  pbitmap_t tmp = *src;
+  tmp.seg = o;
+  return pb_merge_page_body(d, &tmp, &t);
+}
+
+// pb_merge_page merges page s of src into d; a source bitmap below d's threshold goes
+// through pb_merge_sparse_bitmap.
+static inline int pb_merge_page(pbitmap_t *d, const pbitmap_t *src, const pb_page_t *s) {
+  if (s->kind == BITMAP) {
+    const pb_page_t *p = pb_find(d, s->idx);
+    if (!p || p->kind != BITMAP) {
+      const uint64_t *w = pb_bm(src, s->off);
+      uint32_t n = 0;
+      for (uint32_t j = 0; j < WORDS; j++) n += (uint32_t)__builtin_popcountll(w[j]);
+      if (n < d->dense) return pb_merge_sparse_bitmap(d, src, s);
     }
   }
+  return pb_merge_page_body(d, src, s);
+}
+
+static inline __attribute__((always_inline)) int pb_merge_page_body(pbitmap_t *d, const pbitmap_t *src, const pb_page_t *s) {
+  int status;
+  pb_page_t *p = pb_find(d, s->idx);
   if (!p) {
     if (s->kind == BITMAP) {
       if ((status = pb_ensure_slots(d, 1)) || (status = pb_ensure_bm(d))) return status;
@@ -885,19 +905,28 @@ static int pb_merge_page(pbitmap_t *d, const pbitmap_t *src, const pb_page_t *s)
     for (uint32_t j = 0; j < s->n; j++) w[y[j] >> 6] |= 1ULL << (y[j] & 63);
     return PBITMAP_OK;
   }
-  // two sorted segments: size the block by their union; nothing to do when s adds no key
-  uint32_t total = 0;
-  {
+  // two sorted segments, merged into a block sized for both; a merge that adds no key (a
+  // page merged again on a repeat) keeps the old block. Their union is counted only when
+  // both together reach the bitmap threshold, to reserve a bitmap only for a union that
+  // does.
+  uint32_t total = (uint32_t)p->n + s->n;
+  if (total >= d->dense) {
     const uint16_t *x0 = d->seg + p->off;
-    uint32_t i = 0, j = 0;
+    uint32_t i = 0, j = 0, u = 0;
     while (i < p->n || j < s->n) {
-      if (j == s->n || (i < p->n && x0[i] < y[j])) i++;
-      else if (i == p->n || y[j] < x0[i]) j++;
-      else { i++; j++; }
-      total++;
+      if (j == s->n || (i < p->n && x0[i] < y[j])) {
+        i++;
+      } else if (i == p->n || y[j] < x0[i]) {
+        j++;
+      } else {
+        i++;
+        j++;
+      }
+      u++;
     }
+    if (u == p->n) return PBITMAP_OK;
+    total = u;
   }
-  if (total == p->n) return PBITMAP_OK;
   const int cls = pb_cls_for(total);
   if ((status = pb_ensure_seg(d, cls)) || (total >= d->dense && (status = pb_ensure_bm(d)))) return status;
   const uint32_t off = pb_blk_alloc(d, cls);
@@ -914,12 +943,28 @@ static int pb_merge_page(pbitmap_t *d, const pbitmap_t *src, const pb_page_t *s)
       j++;
     }
   }
+  if (m == p->n) {
+    pb_blk_free(d, cls, off);
+    return PBITMAP_OK;
+  }
   pb_blk_free(d, p->cls, p->off);
   p->off = off;
   p->cls = (uint8_t)cls;
   p->n = (uint16_t)m;
   if (m >= d->dense) pb_to_bitmap(d, p);
   return PBITMAP_OK;
+}
+
+// pb_merge_pages merges the pages of the sources runs[1..n] into d. It is a function of its
+// own so that the page merge does not shape the code of the merge's flat-key loops.
+__attribute__((noinline)) static int pb_merge_pages(pbitmap_t *d, pbitmap_t **runs, size_t n) {
+  int status = PBITMAP_OK;
+  for (size_t r = 1; status == PBITMAP_OK && r <= n; r++) {
+    const pbitmap_t *s = runs[r];
+    for (size_t i = 0; status == PBITMAP_OK && i < s->cap; i++)
+      if (s->slots[i].kind) status = pb_merge_page(d, s, &s->slots[i]);
+  }
+  return status;
 }
 
 // pb_promote moves the flat keys of owner into a page of d: an existing page, or a
@@ -1287,11 +1332,7 @@ static int pb_merge(pbitmap_t *d, void *const *srcs, size_t n, uint64_t max_byte
   runs[0] = d;
   for (size_t r = 0; r < n; r++) runs[r + 1] = srcs[r];
   // pages first; a retry after a stop merges a page again to the same result
-  for (size_t r = 1; status == PBITMAP_OK && r <= n; r++) {
-    const pbitmap_t *s = runs[r];
-    for (size_t i = 0; status == PBITMAP_OK && i < s->cap; i++)
-      if (s->slots[i].kind) status = pb_merge_page(d, s, &s->slots[i]);
-  }
+  if (status == PBITMAP_OK) status = pb_merge_pages(d, runs, n);
   // flat keys: into a merged page; with several bitmaps counted per page and moved into
   // a new page when there are enough; one bitmap's counters already promoted its pages
   size_t total = 0;

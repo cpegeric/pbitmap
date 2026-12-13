@@ -818,6 +818,29 @@ void test_regressions(void) {
         pbitmap_free(pb2);
     }
 
+    // adds after a finalize keep keys alone in their page flat: the counters' capacity
+    // stays a power of two once the flat keys were trimmed to their count
+    {
+        enum { R = 300000 };
+        uint64_t *k = malloc(R * sizeof(uint64_t)), x = 88172645463325252ULL;
+        CHECK(k != NULL, "keys");
+        for (int i = 0; i < R; i++) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            k[i] = x;
+        }
+        void *pb2 = NULL;
+        CHECK(pbitmap_create(&pb2, 0, 0) == PBITMAP_OK, "create");
+        for (int i = 0; i < R; i += 8192) {
+            const size_t m = R - i < 8192 ? (size_t)(R - i) : 8192;
+            CHECK(pbitmap_add_fixed(pb2, k + i, m * 8, 8, m, NULL, 0) == PBITMAP_OK, "add and finalize");
+        }
+        CHECK(pbitmap_pages(pb2) == 0 && pbitmap_count(pb2) == R, "random keys stay flat after finalizes");
+        pbitmap_free(pb2);
+        free(k);
+    }
+
     // many sources: the merge's per-source arrays are not on the stack
     {
         enum { N = 20000 };
