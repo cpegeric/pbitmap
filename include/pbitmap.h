@@ -61,18 +61,21 @@ int pbitmap_add_fixed(void *pb, const void *key, size_t len, size_t elemsz,
                          size_t nitem, const void *nullmap, size_t nullmaplen);
 // Adds rows start..nitem-1, holding at most max_bytes in all (0: no limit). On
 // PBITMAP_BUDGET the rows before pbitmap_next are added and pbitmap_need is
-// the memory the refused allocation needs in all.
+// the memory the refused allocation needs in all; a set that already holds more than
+// max_bytes stops at once with the memory it holds as its need.
 int pbitmap_add_fixed_from(void *pb, const void *key, size_t len, size_t elemsz,
                               size_t nitem, const void *nullmap, size_t nullmaplen,
                               size_t start, uint64_t max_bytes);
 size_t pbitmap_next(const void *pb);
 uint64_t pbitmap_need(const void *pb);
-// Readies a bitmap for a merge; budget as pbitmap_add_fixed_from, and repeating the
-// call after PBITMAP_BUDGET completes it.
+// Readies a bitmap for a merge, unpacking a packed set; budget as
+// pbitmap_add_fixed_from, and repeating the call after PBITMAP_BUDGET completes it.
 int pbitmap_finish(void *pb, uint64_t max_bytes);
 // Merges the n bitmaps srcs into dst and makes dst readable; srcs may be changed and are
-// to be freed after. Budget as pbitmap_finish, for dst and for each of srcs. With n == 0 it finalizes dst. A merge of
-// n > 0 that stops leaves dst and srcs not readable until a repeat completes it.
+// to be freed after. srcs must be distinct and not dst. Budget as pbitmap_finish, for
+// dst and for each of srcs, with a source's need reported on dst. With n == 0 it
+// finalizes dst. A merge of n > 0 leaves dst and srcs not readable from its start until
+// a call completes it.
 int pbitmap_merge_all(void *dst, void *const *srcs, size_t n, uint64_t max_bytes);
 int pbitmap_finalize(void *pb, uint64_t max_bytes);
 // Memory held.

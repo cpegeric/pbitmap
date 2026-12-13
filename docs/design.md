@@ -90,8 +90,9 @@ budget of `finalize`, the set stays unpacked and is still readable.
 
 A finalized set is immutable; any number of readers may test it at once. A test finds
 the key's page: a bitmap tests a bit, a segment binary-searches its sorted offsets, and a
-key of a page without storage is looked up through the bucket index. Iteration and
-serialization are in ascending key order.
+key of a page without storage is looked up through the bucket index. `pbitmap_keys`
+lists the keys in ascending order; `pbitmap_foreach` visits them in no set order, page by
+page and then the flat keys, without allocating.
 
 ### Serialization
 
@@ -125,7 +126,12 @@ it makes room for an operation before changing anything, and when the room would
 the budget it stops with `PBITMAP_BUDGET`, the memory it needs (`pbitmap_need`), and
 for `add` the first row not added (`pbitmap_next`). Repeating the call with that
 budget gets past the refused allocation; a later one may stop again with a larger need,
-and repeating it each time completes the call. A serialized set loads into its size plus a header.
+and repeating it each time completes the call. The budget counts the memory the library
+holds for a set (`pbitmap_bytes`): a call on a set that already holds more stops with
+`PBITMAP_BUDGET` and that memory as its need. A merge's budget applies to dst and to each
+source, a source's need is reported on dst, and a merge with sources leaves every set
+not readable from its start until a repeat completes it. A serialized set loads into its
+size plus a header.
 
 ## Alternatives rejected
 

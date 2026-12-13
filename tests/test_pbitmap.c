@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <pthread.h>
 #include "pbitmap.h"
 
 #define CHECK(cond, msg) if (!(cond)) { printf("Error: %s (line %d)\n", msg, __LINE__); exit(1); }
@@ -271,8 +272,8 @@ void test_merge_counts_counters(void) {
     CHECK(pbitmap_add_fixed_from(s, b, sizeof(b), 8, 10, NULL, 0, 0, 0) == PBITMAP_OK, "add");
     CHECK(pbitmap_finish(d, 0) == PBITMAP_OK && pbitmap_finish(s, 0) == PBITMAP_OK, "finish");
     CHECK(pbitmap_pages(d) == 0 && pbitmap_pages(s) == 0, "flat keys only");
-    // 20 keys: 32 counters of 2 bytes
-    uint64_t budget = pbitmap_bytes(d) + 32 * 2;
+    // the merge's arrays for 2 runs (64 bytes), then 20 keys: 32 counters of 2 bytes
+    uint64_t budget = pbitmap_bytes(d) + 64 + 32 * 2;
     CHECK(pbitmap_merge_all(d, &s, 1, budget) == PBITMAP_BUDGET, "refused");
     CHECK(pbitmap_need(d) >= budget + 64 * 16, "need includes the counters");
     int st;
@@ -550,6 +551,12 @@ void test_packed(void) {
 // Regressions: a NULL map read within the length given, distinct keys deciding the
 // bitmap form, a merged page taking the destination's threshold, and or_words writing
 // only the bits requested.
+static void *merge_many(void *p) {
+    struct { void *d; void **srcs; int st; } *a = p;
+    a->st = pbitmap_merge_all(a->d, a->srcs, 20000, 0);
+    return NULL;
+}
+
 void test_regressions(void) {
     printf("Testing regressions...\n");
     // a 1-byte NULL map ending at a page that cannot be read
@@ -707,6 +714,132 @@ void test_regressions(void) {
         check(d, k, 300, "merged source");
         pbitmap_free(d);
         pbitmap_free(s);
+    }
+
+    // load accepts exactly what serialize writes: a count raised within the padding, or a
+    // bucket base below the first flat key, is refused
+    for (int flat = 0; flat < 2; flat++) {
+        uint64_t k[19];
+        for (int i = 0; i < 19; i++) k[i] = flat ? (uint64_t)i << 20 | 5 : (uint64_t)i * 400;
+        void *src = build(k, 19, 19);
+        const size_t sz = pbitmap_serialized_size(src);
+        uint8_t *buf = malloc(sz);
+        CHECK(buf && pbitmap_serialize_into(src, buf, sz), "serialize");
+        void *l = NULL;
+        CHECK(pbitmap_load(buf, sz, &l) == PBITMAP_OK, "control: the written bytes load");
+        pbitmap_free(l);
+        uint64_t h[10];
+        memcpy(h, buf, sizeof(h));
+        if (flat) {
+            CHECK(h[6] == 19, "19 flat keys");
+            h[8]--;  // bucket base
+        } else {
+            CHECK(h[3] == 19, "19 offsets in one page");
+            h[3]++;  // offsets: 20 still fit the padding
+        }
+        memcpy(buf, h, sizeof(h));
+        l = NULL;
+        CHECK(pbitmap_load(buf, sz, &l) == PBITMAP_INVALID_INPUT && !l, "bytes serialize does not write");
+        free(buf);
+        pbitmap_free(src);
+    }
+
+    // merging a page again, duplicates and a source's threshold keep pages to their
+    // distinct keys and the destination's threshold
+    {
+        uint64_t k[300];
+        for (int i = 0; i < 300; i++) k[i] = (uint64_t)i * 7;
+        void *d = build(k, 300, 300), *s = build(k, 300, 300);
+        const uint64_t one = pbitmap_bytes(d);
+        CHECK(pbitmap_merge_all(d, &s, 1, 0) == PBITMAP_OK, "merge a page into itself");
+        CHECK(bitmaps(d) == 0 && pbitmap_bytes(d) <= one + 1024, "no bitmap storage for 300 keys");
+        check(d, k, 300, "same page merged");
+        pbitmap_free(d);
+        pbitmap_free(s);
+
+        void *sets[3];
+        for (int r = 0; r < 3; r++) {
+            CHECK(pbitmap_create(&sets[r], 16, 255) == PBITMAP_OK, "create");
+            CHECK(pbitmap_add_fixed(sets[r], k, 200 * 8, 8, 200, NULL, 0) == PBITMAP_OK && pbitmap_finish(sets[r], 0) == PBITMAP_OK, "200 flat keys");
+        }
+        CHECK(pbitmap_merge_all(sets[0], sets + 1, 2, 0) == PBITMAP_OK, "merge three copies");
+        CHECK(bitmaps(sets[0]) == 0, "200 distinct keys are not a bitmap");
+        check(sets[0], k, 200, "three copies merged");
+        for (int r = 0; r < 3; r++) pbitmap_free(sets[r]);
+
+        const uint64_t two[2] = {0, 100};
+        CHECK(pbitmap_create(&s, 4096, 2) == PBITMAP_OK && pbitmap_create(&d, 0, 0) == PBITMAP_OK, "create");
+        CHECK(pbitmap_add_fixed(s, two, sizeof(two), 8, 2, NULL, 0) == PBITMAP_OK && pbitmap_finalize(s, 0) == PBITMAP_OK, "source");
+        CHECK(bitmaps(s) == 1, "2 keys are a bitmap at ratio 4096");
+        CHECK(pbitmap_merge_all(d, &s, 1, 0) == PBITMAP_OK && bitmaps(d) == 0, "dst threshold keeps 2 keys as offsets");
+        check(d, two, 2, "source bitmap merged");
+        pbitmap_free(d);
+        pbitmap_free(s);
+    }
+
+    // a source passed twice is refused before anything changes
+    {
+        const uint64_t k[3] = {1, 2, 3};
+        void *d = build(k, 3, 3), *s = NULL;
+        CHECK(pbitmap_create(&s, 0, 0) == PBITMAP_OK && pbitmap_add_fixed(s, k, sizeof(k), 8, 3, NULL, 0) == PBITMAP_OK, "source");
+        void *srcs[2] = {s, s};
+        CHECK(pbitmap_merge_all(d, srcs, 2, 0) == PBITMAP_INVALID_INPUT, "repeated source");
+        check(d, k, 3, "dst unchanged and readable");
+        pbitmap_free(d);
+        pbitmap_free(s);
+    }
+
+    // a set already over the budget stops the call with the memory it holds as its need
+    {
+        uint64_t k[600];
+        for (int i = 0; i < 600; i++) k[i] = (uint64_t)i * 11;
+        void *d = NULL, *s = NULL;
+        CHECK(pbitmap_create(&d, 0, 0) == PBITMAP_OK && pbitmap_create(&s, 0, 0) == PBITMAP_OK, "create");
+        CHECK(pbitmap_add_fixed(s, k, sizeof(k), 8, 600, NULL, 0) == PBITMAP_OK, "source");
+        const uint64_t held = pbitmap_bytes(s), budget = held / 2;
+        CHECK(pbitmap_add_fixed_from(s, k, 8, 8, 1, NULL, 0, 0, budget) == PBITMAP_BUDGET && pbitmap_need(s) == held && pbitmap_next(s) == 0, "add");
+        CHECK(pbitmap_finish(s, budget) == PBITMAP_BUDGET && pbitmap_need(s) == held, "finish");
+        CHECK(pbitmap_merge_all(d, &s, 1, budget) == PBITMAP_BUDGET && pbitmap_need(d) >= held, "merge source");
+        CHECK(pbitmap_merge_all(d, &s, 1, pbitmap_need(d) * 4) == PBITMAP_OK, "repeat");
+        check(d, k, 600, "merged");
+        pbitmap_free(d);
+        pbitmap_free(s);
+    }
+
+    // finishing a packed set unpacks it within the budget
+    {
+        uint64_t k[20];
+        for (int i = 0; i < 20; i++) k[i] = (uint64_t)i * 3;
+        void *pb2 = build(k, 20, 20);
+        const uint64_t held = pbitmap_bytes(pb2);
+        CHECK(pbitmap_finish(pb2, held) == PBITMAP_BUDGET && pbitmap_need(pb2) > held, "unpack needs room");
+        CHECK(pbitmap_finish(pb2, 0) == PBITMAP_OK && pbitmap_finalize(pb2, 0) == PBITMAP_OK, "finish then finalize");
+        check(pb2, k, 20, "finished packed set");
+        pbitmap_free(pb2);
+    }
+
+    // many sources: the merge's per-source arrays are not on the stack
+    {
+        enum { N = 20000 };
+        void **srcs = malloc(N * sizeof(void *));
+        uint64_t *want = malloc(N * sizeof(uint64_t));
+        void *d = NULL;
+        CHECK(srcs && want && pbitmap_create(&d, 0, 0) == PBITMAP_OK, "create");
+        for (int r = 0; r < N; r++) {
+            want[r] = (uint64_t)r * 977;
+            CHECK(pbitmap_create(&srcs[r], 0, 0) == PBITMAP_OK && pbitmap_add_fixed(srcs[r], &want[r], 8, 8, 1, NULL, 0) == PBITMAP_OK, "source");
+        }
+        pthread_t th;
+        pthread_attr_t attr;
+        struct { void *d; void **srcs; int st; } arg = {d, srcs, -1};
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        CHECK(pthread_create(&th, &attr, merge_many, &arg) == 0 && pthread_join(th, NULL) == 0 && arg.st == PBITMAP_OK, "merge on a small stack");
+        check(d, want, N, "20000 sources");
+        for (int r = 0; r < N; r++) pbitmap_free(srcs[r]);
+        pbitmap_free(d);
+        free(srcs);
+        free(want);
     }
 }
 

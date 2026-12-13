@@ -326,3 +326,31 @@ func TestTestOverlappingOut(t *testing.T) {
 		t.Fatalf("got %v, want [1 1 1]", got)
 	}
 }
+
+// A loaded bitmap refuses an add or a merge, even an empty one.
+func TestLoadedRefusesEmptyWrites(t *testing.T) {
+	b := New()
+	defer b.Free()
+	if err := Add(b, []uint64{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := b.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := Unmarshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Free()
+	if err := Add(l, []uint64{}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty add: %v", err)
+	}
+	if err := l.Merge(); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty merge: %v", err)
+	}
+	if err := Add(b, []uint64{}); err != nil {
+		t.Fatalf("control: empty add to a built bitmap: %v", err)
+	}
+	check(t, l, []uint64{1, 2})
+}

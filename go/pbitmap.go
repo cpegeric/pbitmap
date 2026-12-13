@@ -76,6 +76,7 @@ type Bitmap struct {
 	ptr       unsafe.Pointer
 	limit     uint64
 	finalized bool
+	loaded    bool // read-only: from Unmarshal
 }
 
 // Options sets the thresholds of a new bitmap; zero values take the defaults.
@@ -148,6 +149,9 @@ func AddFrom[T Key](b *Bitmap, keys []T, start int) error {
 	if b.ptr == nil {
 		return ErrFreed
 	}
+	if b.loaded {
+		return ErrInvalidInput
+	}
 	if start >= len(keys) {
 		return nil
 	}
@@ -182,6 +186,9 @@ func (b *Bitmap) merge(others []*Bitmap) error {
 	defer runtime.KeepAlive(b)
 	if b.ptr == nil {
 		return ErrFreed
+	}
+	if b.loaded {
+		return ErrInvalidInput
 	}
 	srcs := make([]unsafe.Pointer, 0, len(others))
 	for _, o := range append([]*Bitmap{b}, others...) {
@@ -321,7 +328,7 @@ func Unmarshal(data []byte) (*Bitmap, error) {
 	if err := status(C.pbitmap_load(unsafe.Pointer(&data[0]), C.size_t(len(data)), &ptr), nil); err != nil {
 		return nil, err
 	}
-	b := &Bitmap{ptr: ptr, finalized: true}
+	b := &Bitmap{ptr: ptr, finalized: true, loaded: true}
 	runtime.SetFinalizer(b, (*Bitmap).Free)
 	return b, nil
 }
