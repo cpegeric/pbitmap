@@ -1,5 +1,13 @@
 CC ?= cc
 CFLAGS ?= -O3 -std=gnu11 -Wall -Wextra
+# The target CPU is a fixed baseline, never the build host's: haswell on x86_64,
+# armv8-a on arm64 (no SVE). Override MARCH to change it.
+UNAME_M := $(shell uname -m)
+ifeq ($(UNAME_M),x86_64)
+MARCH ?= -march=haswell
+else ifneq ($(filter aarch64 arm64,$(UNAME_M)),)
+MARCH ?= -march=armv8-a
+endif
 UBSAN_FLAGS = -O1 -g -std=gnu11 -Wall -Wextra -fsanitize=undefined -fno-sanitize-recover=all
 CPPFLAGS += -Iinclude
 LDLIBS = -lpthread
@@ -18,7 +26,7 @@ $(BUILD):
 	mkdir -p $(BUILD)
 
 $(BUILD)/pbitmap.o: src/pbitmap.c include/pbitmap.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c src/pbitmap.c -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MARCH) -fPIC -c src/pbitmap.c -o $@
 
 $(BUILD)/libpbitmap.a: $(BUILD)/pbitmap.o
 	$(AR) rcs $@ $^
@@ -32,10 +40,10 @@ endif
 shared: $(BUILD)/libpbitmap.$(SHARED_EXT)
 
 $(BUILD)/libpbitmap.$(SHARED_EXT): src/pbitmap.c include/pbitmap.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -shared -o $@ src/pbitmap.c $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MARCH) -fPIC -shared -o $@ src/pbitmap.c $(LDLIBS)
 
 $(BUILD)/test_pbitmap: tests/test_pbitmap.c src/pbitmap.c include/pbitmap.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_pbitmap.c src/pbitmap.c $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MARCH) -o $@ tests/test_pbitmap.c src/pbitmap.c $(LDLIBS)
 
 $(BUILD)/test_pbitmap_ubsan: tests/test_pbitmap.c src/pbitmap.c include/pbitmap.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(UBSAN_FLAGS) -o $@ tests/test_pbitmap.c src/pbitmap.c $(LDLIBS)
