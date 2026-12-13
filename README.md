@@ -6,8 +6,9 @@ random keys, and answers lookups in 2 to 33 ns. A C library (libc and pthreads o
 with Go and Python bindings.
 
 It was built for the membership filter of filtered vector search in
-[MatrixOne](https://github.com/matrixorigin/matrixone), which carries the same code with a
-`mo_` prefix on its names (`cgo/pbitmap.c`).
+[MatrixOne](https://github.com/matrixorigin/matrixone), which builds it from a release
+tarball in its `thirdparties/` (`make lib`: `-fPIC`, `-march=haswell` on x86_64 and
+`-march=armv8-a` on arm64; set `MARCH` to override).
 
 ## The problem
 
