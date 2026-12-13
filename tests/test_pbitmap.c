@@ -607,6 +607,107 @@ void test_regressions(void) {
         CHECK(pbitmap_or_words(pb, 0, 64, &w) == PBITMAP_OK && w == ~0ULL, "or_words of a whole word");
         pbitmap_free(pb);
     }
+
+    // a loaded page table whose page count is 0 is rejected, not read
+    {
+        uint64_t k[80];
+        for (int i = 0; i < 80; i++) k[i] = ((uint64_t)(i % 4) << 13) + (uint64_t)i;
+        CHECK(pbitmap_create(&pb, 0, 0) == PBITMAP_OK, "create");
+        CHECK(pbitmap_add_fixed(pb, k, sizeof(k), 8, 80, NULL, 0) == PBITMAP_OK && pbitmap_finalize(pb, 0) == PBITMAP_OK, "build");
+        CHECK(pbitmap_pages(pb) == 4, "4 pages of 20 keys");
+        const size_t sz = pbitmap_serialized_size(pb);
+        uint8_t *buf = malloc(sz);
+        CHECK(buf && pbitmap_serialize_into(pb, buf, sz), "serialize");
+        void *l = NULL;
+        CHECK(pbitmap_load(buf, sz, &l) == PBITMAP_OK, "control: the bytes load");
+        pbitmap_free(l);
+        const uint64_t zero = 0;
+        memcpy(buf + 16, &zero, 8);  // the header's page count
+        l = NULL;
+        CHECK(pbitmap_load(buf, sz, &l) == PBITMAP_INVALID_INPUT && !l, "page count 0 with pages rejected");
+        free(buf);
+        pbitmap_free(pb);
+    }
+
+    // test_fixed rejects what add_fixed rejects instead of reading past the buffers
+    {
+        const uint32_t k[2] = {1, 2};
+        uint8_t res[4096];
+        const uint8_t nulls = 0;
+        CHECK(pbitmap_create(&pb, 0, 0) == PBITMAP_OK, "create");
+        CHECK(pbitmap_add_fixed(pb, k, sizeof(k), 4, 2, NULL, 0) == PBITMAP_OK && pbitmap_finalize(pb, 0) == PBITMAP_OK, "build");
+        CHECK(pbitmap_test_fixed(pb, k, sizeof(k), 4, 2, NULL, 0, res) == PBITMAP_OK && res[0] && res[1], "control");
+        res[0] = res[1] = 1;
+        CHECK(pbitmap_test_fixed(pb, k, 6, 4, 2, NULL, 0, res) == PBITMAP_INVALID_INPUT && !res[0] && !res[1], "partial element");
+        CHECK(pbitmap_test_fixed(pb, k, sizeof(k), 3, 2, NULL, 0, res) == PBITMAP_INVALID_INPUT, "element width 3");
+        uint32_t *many = calloc(4096, sizeof(uint32_t));
+        CHECK(many && pbitmap_test_fixed(pb, many, 4096 * 4, 4, 4096, &nulls, 1, res) == PBITMAP_INVALID_INPUT, "short NULL map");
+        free(many);
+        pbitmap_free(pb);
+    }
+
+    // a merge into a finalized set that stops leaves it unreadable, not inconsistent
+    {
+        void *d = NULL, *s = NULL;
+        uint64_t dk[605], sk[15];
+        size_t n = 0;
+        for (int i = 0; i < 5; i++) dk[n++] = (1ULL << 13) + (uint64_t)i;
+        for (int p = 100; p < 300; p++)
+            for (int i = 0; i < 3; i++) dk[n++] = ((uint64_t)p << 13) + 7 * (uint64_t)i;
+        for (int i = 0; i < 15; i++) sk[i] = (1ULL << 13) + 100 + (uint64_t)i;
+        CHECK(pbitmap_create(&d, 0, 0) == PBITMAP_OK && pbitmap_create(&s, 0, 0) == PBITMAP_OK, "create");
+        CHECK(pbitmap_add_fixed(d, dk, sizeof(dk), 8, n, NULL, 0) == PBITMAP_OK && pbitmap_finalize(d, 0) == PBITMAP_OK, "dst");
+        CHECK(pbitmap_add_fixed(s, sk, sizeof(sk), 8, 15, NULL, 0) == PBITMAP_OK && pbitmap_finish(s, 0) == PBITMAP_OK, "src");
+        int stops = 0;
+        for (uint64_t budget = pbitmap_bytes(d) + 1;; budget += 16) {
+            const int rc = pbitmap_merge_all(d, &s, 1, budget);
+            if (rc == PBITMAP_OK) break;
+            CHECK(rc == PBITMAP_BUDGET, "merge stops on the budget");
+            stops++;
+            const size_t sz = pbitmap_serialized_size(d);
+            uint8_t *buf = malloc(sz);
+            CHECK(buf && !pbitmap_serialize_into(d, buf, sz), "a stopped merge is not serialized");
+            free(buf);
+        }
+        CHECK(stops > 0, "the merge stopped");
+        uint64_t want[620];
+        memcpy(want, dk, sizeof(dk));
+        memcpy(want + 605, sk, sizeof(sk));
+        qsort(want, 620, 8, cmp_u64);
+        check(d, want, 620, "merge completed after stops");
+        pbitmap_free(d);
+        pbitmap_free(s);
+    }
+
+    // a duplicate at the sparse threshold does not make 511 distinct keys a bitmap
+    for (int duplicate = 0; duplicate < 2; duplicate++) {
+        uint64_t k[512];
+        for (int i = 0; i < 511; i++) k[i] = (uint64_t)i;
+        k[511] = duplicate ? 0 : 511;
+        CHECK(pbitmap_create(&pb, 0, 0) == PBITMAP_OK, "create");
+        CHECK(pbitmap_add_fixed(pb, k, 511 * 8, 8, 511, NULL, 0) == PBITMAP_OK, "511 keys");
+        CHECK(pbitmap_add_fixed(pb, k + 511, 8, 8, 1, NULL, 0) == PBITMAP_OK, "one more");
+        CHECK(pbitmap_finalize(pb, 0) == PBITMAP_OK, "finalize");
+        CHECK(bitmaps(pb) == (duplicate ? 0u : 1u), "bitmap at 512 distinct keys");
+        pbitmap_free(pb);
+    }
+
+    // a merge holds a packed source within its budget while unpacking it
+    {
+        uint64_t k[300];
+        for (int i = 0; i < 300; i++) k[i] = (uint64_t)i * 25;
+        void *d = NULL, *s = NULL;
+        CHECK(pbitmap_create(&d, 0, 0) == PBITMAP_OK && pbitmap_create(&s, 0, 0) == PBITMAP_OK, "create");
+        CHECK(pbitmap_add_fixed(s, k, sizeof(k), 8, 300, NULL, 0) == PBITMAP_OK, "source");
+        const uint64_t budget = pbitmap_bytes(s);
+        CHECK(pbitmap_merge_all(d, &s, 1, budget) == PBITMAP_BUDGET, "merge stops");
+        CHECK(pbitmap_bytes(s) <= budget, "source within the budget");
+        CHECK(pbitmap_need(d) > budget, "the source's need is reported on dst");
+        CHECK(pbitmap_merge_all(d, &s, 1, 0) == PBITMAP_OK, "merge completes");
+        check(d, k, 300, "merged source");
+        pbitmap_free(d);
+        pbitmap_free(s);
+    }
 }
 
 int main(void) {

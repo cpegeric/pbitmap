@@ -32,6 +32,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"unsafe"
 )
 
@@ -160,7 +161,7 @@ func AddFrom[T Key](b *Bitmap, keys []T, start int) error {
 }
 
 // Merge adds the keys of others to b and, once it succeeds, frees others (b itself,
-// if passed, is kept). Collectors filled in parallel are merged once, with the leftover
+// if passed, is kept). b's memory limit bounds b and each of others during the merge. Collectors filled in parallel are merged once, with the leftover
 // flat keys sorted on threads. When it stops with an error others are kept: repeat Merge
 // (after a *BudgetError, with a larger limit) or free them.
 func (b *Bitmap) Merge(others ...*Bitmap) error {
@@ -249,6 +250,12 @@ func Test[T Key](b *Bitmap, keys []T, out []uint8) []uint8 {
 	}
 	var zero T
 	size := C.size_t(unsafe.Sizeof(zero))
+	// C writes out[i] after reading keys[i] only; an out that overlaps a later key would
+	// overwrite it first, so such keys are read from a copy.
+	kb, ob := uintptr(unsafe.Pointer(&keys[0])), uintptr(unsafe.Pointer(&out[0]))
+	if ob < kb+uintptr(len(keys))*uintptr(size) && kb < ob+uintptr(len(out)) {
+		keys = slices.Clone(keys)
+	}
 	C.pbitmap_test_fixed(b.ptr, unsafe.Pointer(&keys[0]), C.size_t(len(keys))*size, size, C.size_t(len(keys)),
 		nil, 0, unsafe.Pointer(&out[0]))
 	runtime.KeepAlive(keys)

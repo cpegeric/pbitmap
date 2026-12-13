@@ -65,7 +65,7 @@ for _name, _res, _args in [
     ("pbitmap_count", _u64, [_vp]),
     ("pbitmap_keys", _sz, [_vp, _vp, _sz]),
     ("pbitmap_contains", ctypes.c_bool, [_vp, _u64]),
-    ("pbitmap_test_fixed", None, [_vp, _vp, _sz, _sz, _sz, _vp, _sz, _vp]),
+    ("pbitmap_test_fixed", ctypes.c_int, [_vp, _vp, _sz, _sz, _sz, _vp, _sz, _vp]),
     ("pbitmap_serialized_size", _sz, [_vp]),
     ("pbitmap_serialize_into", ctypes.c_bool, [_vp, _vp, _sz]),
     ("pbitmap_load", ctypes.c_int, [_vp, _sz, ctypes.POINTER(_vp)]),

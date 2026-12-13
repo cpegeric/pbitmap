@@ -124,7 +124,8 @@ Every call that allocates (`add`, `finish`, `merge_all`, `finalize`) takes a byt
 it makes room for an operation before changing anything, and when the room would exceed
 the budget it stops with `PBITMAP_BUDGET`, the memory it needs (`pbitmap_need`), and
 for `add` the first row not added (`pbitmap_next`). Repeating the call with that
-budget completes it. A serialized set loads into its size plus a header.
+budget gets past the refused allocation; a later one may stop again with a larger need,
+and repeating it each time completes the call. A serialized set loads into its size plus a header.
 
 ## Alternatives rejected
 

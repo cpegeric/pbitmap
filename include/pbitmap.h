@@ -71,7 +71,8 @@ uint64_t pbitmap_need(const void *pb);
 // call after PBITMAP_BUDGET completes it.
 int pbitmap_finish(void *pb, uint64_t max_bytes);
 // Merges the n bitmaps srcs into dst and makes dst readable; srcs may be changed and are
-// to be freed after. Budget as pbitmap_finish. With n == 0 it finalizes dst.
+// to be freed after. Budget as pbitmap_finish, for dst and for each of srcs. With n == 0 it finalizes dst. A merge of
+// n > 0 that stops leaves dst and srcs not readable until a repeat completes it.
 int pbitmap_merge_all(void *dst, void *const *srcs, size_t n, uint64_t max_bytes);
 int pbitmap_finalize(void *pb, uint64_t max_bytes);
 // Memory held.
@@ -93,10 +94,12 @@ int pbitmap_or_words(const void *pb, uint64_t base, uint64_t nbits, uint64_t *wo
 // written, or SIZE_MAX when cap is too small.
 size_t pbitmap_keys(const void *pb, uint64_t *out, size_t cap);
 bool pbitmap_contains(const void *pb, uint64_t key);
-// result[i] = 1 when row i is present, 0 when absent or NULL.
-void pbitmap_test_fixed(const void *pb, const void *key, size_t len, size_t elemsz,
-                           size_t nitem, const void *nullmap, size_t nullmaplen,
-                           void *result);
+// result[i] = 1 when row i is present, 0 when absent or NULL. Arguments as
+// pbitmap_add_fixed; when they are invalid it sets every result to 0 and returns
+// PBITMAP_INVALID_INPUT.
+int pbitmap_test_fixed(const void *pb, const void *key, size_t len, size_t elemsz,
+                       size_t nitem, const void *nullmap, size_t nullmaplen,
+                       void *result);
 // Calls fn on each key, in no set order, until fn returns false; it does not allocate and
 // returns PBITMAP_OK.
 int pbitmap_foreach(const void *pb, bool (*fn)(uint64_t key, void *state), void *state);

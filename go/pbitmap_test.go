@@ -313,3 +313,16 @@ func testAsLastUse(keys []uint64) []uint8 {
 	}
 	return Test(b, keys, nil)
 }
+
+// Test reads every key before writing its result when out overlaps keys.
+func TestTestOverlappingOut(t *testing.T) {
+	b := New()
+	defer b.Free()
+	if err := Add(b, []uint8{42, 55, 60}); err != nil {
+		t.Fatal(err)
+	}
+	buf := []uint8{42, 55, 60, 0}
+	if got := Test(b, buf[:3], buf[1:4]); !slices.Equal(got, []uint8{1, 1, 1}) {
+		t.Fatalf("got %v, want [1 1 1]", got)
+	}
+}
